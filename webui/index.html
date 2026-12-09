@@ -1758,25 +1758,65 @@ async function loadCx(){
   }catch(e){}
 }
 
-/* ============ 浏览器画面(noVNC 内嵌，自动探测端口) ============ */
+/* ============ 浏览器画面(noVNC) ============
+   自动识别访问方式：
+   - 外网（https 或域名访问）：用 compose 里 VNC_PUBLIC_URL 配置的外网地址
+   - 内网（http + IP 访问）：按 compose 映射的端口逐个探测
+   VNC_PUBLIC_URL 未配置时，一律回退到端口探测（兼容旧行为）。
+*/
 let vncLoaded = false;
+let _vncPublicUrl = null;   // null=尚未读取；字符串=配置值(可能为空)
+async function vncPublicUrl(){
+  if(_vncPublicUrl !== null) return _vncPublicUrl;
+  try{
+    const s = await api('/api/settings');
+    _vncPublicUrl = (s.vnc_public_url || '').trim();
+  }catch(e){ _vncPublicUrl = ''; }
+  return _vncPublicUrl;
+}
+function isPublicAccess(){
+  // https（Lucky http跳https 反代）视为外网；纯 IPv4 / localhost 视为内网；其余域名视为外网
+  if(location.protocol === 'https:') return true;
+  const h = location.hostname || '';
+  if(/^\d{1,3}(\.\d{1,3}){3}$/.test(h) || h === 'localhost') return false;
+  return true;
+}
+function buildVncUrl(base){
+  let u = (base || '').replace(/\/+$/, '');
+  if(!u) return '';
+  if(!/^https?:\/\//i.test(u)) u = 'https://' + u;   // 未带协议默认 https（外网反代）
+  if(!/\/vnc\.html$/i.test(u)) u += '/vnc.html';
+  return u + (u.indexOf('?') >= 0 ? '&' : '?') + 'autoconnect=1&resize=scale&reconnect=1';
+}
+async function resolveVncUrl(){
+  // 返回 {url, source}；source: 'public' 外网域名 / 'local' 内网端口
+  const pub = await vncPublicUrl();
+  if(isPublicAccess() && pub){
+    return {url: buildVncUrl(pub), source: 'public'};
+  }
+  const host = location.hostname;
+  for(const p of [16080, 6080, 6081, 5800]){
+    try{
+      await fetch('http://'+host+':'+p+'/vnc.html', {mode:'no-cors', cache:'no-store'});
+      return {url: 'http://'+host+':'+p+'/vnc.html?autoconnect=1&resize=scale&reconnect=1', source: 'local', port: p};
+    }catch(e){}
+  }
+  return {url: '', source: 'none'};
+}
 function loadVnc(){
   const fr = $('vnc-frame');
   if(!fr || vncLoaded) return;
   const badge = $('ov-vnc');
-  const host = location.hostname;
   (async ()=>{
-    for(const p of [16080, 6080, 6081, 5800]){
-      try{
-        await fetch('http://'+host+':'+p+'/vnc.html', {mode:'no-cors', cache:'no-store'});
-        fr.src = 'http://'+host+':'+p+'/vnc.html?autoconnect=1&resize=scale&reconnect=1';
-        if(badge){
-          badge.textContent = '已连接 :'+p;
-          badge.style.color = '#0f9d58'; badge.style.background = '#eaf7ef'; badge.style.borderColor = '#bfe6cf';
-        }
-        vncLoaded = true;
-        return;
-      }catch(e){}
+    const r = await resolveVncUrl();
+    if(r.url){
+      fr.src = r.url;
+      if(badge){
+        badge.textContent = r.source === 'public' ? '已连接:外网' : ('已连接 :'+r.port);
+        badge.style.color = '#0f9d58'; badge.style.background = '#eaf7ef'; badge.style.borderColor = '#bfe6cf';
+      }
+      vncLoaded = true;
+      return;
     }
     if(badge){
       badge.textContent = '未探测到桌面服务';
@@ -1785,14 +1825,8 @@ function loadVnc(){
   })();
 }
 async function openVNC(){
-  const host = location.hostname;
-  for(const p of [16080, 6080, 6081, 5800]){
-    try{
-      await fetch('http://'+host+':'+p+'/vnc.html', {mode:'no-cors', cache:'no-store'});
-      window.open('http://'+host+':'+p+'/vnc.html','_blank');
-      return;
-    }catch(e){}
-  }
+  const r = await resolveVncUrl();
+  if(r.url){ window.open(r.url, '_blank'); return; }
   toast('远程桌面端口探测失败(16080/6080 都不通)，请检查容器是否在运行');
 }
 

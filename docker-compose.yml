@@ -12,6 +12,8 @@ services:
       - "16080:6080"         # noVNC 远程桌面（扫码登录用）
     environment:
       - TZ=Asia/Shanghai
+      # 浏览器画面外网地址：外网用域名访问时改用它；内网用 IP 访问自动忽略。留空=只用内网端口探测
+      - VNC_PUBLIC_URL=https://vnc.你的域名.com:8888
     volumes:
       - ./data:/data         # 容器自身数据: 日志/登录态/台账/账号配置(建议保持不动)
       # 代码目录直接挂载：以后改代码只需上传文件+重启容器，不用再重新构建

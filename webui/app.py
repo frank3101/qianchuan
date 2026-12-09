@@ -271,6 +271,9 @@ def get_settings():
         out[k + "_exists"] = os.path.exists(v)
     out["settings_file"] = SETTINGS_FILE
     out["dym_settings_file"] = os.path.join(DATA, "dymatrix", "settings.json")
+    # 浏览器画面(noVNC)外网访问地址：由 compose 环境变量 VNC_PUBLIC_URL 提供。
+    # 留空则前端按内网端口探测；配置后前端在「域名访问」时自动改用它。
+    out["vnc_public_url"] = os.environ.get("VNC_PUBLIC_URL", "").strip()
     # 脱敏: 只回传掩码提示, 不回传完整卡密。输入框留空 = 沿用已存卡密
     key = (s.get("xp_api_key") or "").strip()
     out.pop("xp_api_key", None)

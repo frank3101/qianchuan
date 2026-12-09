@@ -21,6 +21,10 @@ services:
     environment:
       TZ: Asia/Shanghai
       DYM_DATA_DIR: /data/dymatrix   # 与镜像内置 ENV 一致，账号配置/登录态/台账都在这里
+      # 浏览器画面(noVNC)外网访问地址：外网用域名访问控制台时，浏览器画面改用这个地址打开。
+      # 填 Lucky 反代 noVNC 的外网域名即可（vnc.html 可带可不带，端口按实际反代端口）。
+      # 内网用 IP 访问控制台时自动忽略此项，仍按 16080 映射端口打开。留空=只用内网探测。
+      VNC_PUBLIC_URL: "https://vnc.你的域名.com:8888"
     volumes:
       # ===== 从旧 NAS 复制过来的数据（整包挂到 /data）=====
       - ./data:/data
@@ -34,6 +38,10 @@ services:
       # ===== 账号模板（私人，从旧 NAS 复制 fx_templates 目录）=====
       # 内含 B01-B13.mp4 + templates.json，镜像和 GitHub 都不带，必须挂载
       - ./fx_templates:/app/fx_templates
+
+      # ===== 选品运行目录（含罗盘账号、登录态、配额、选品状态）=====
+      # 从旧 NAS 复制整个 xuanpin 目录；务必先复制再 up，否则空目录会覆盖代码
+      - ./xuanpin:/app/xuanpin
 
       # ===== 素材目录（按新设备实际路径修改；不需要就删掉这一段）=====
       # 之前已全量清空重新采集，新设备一般无需复制旧素材：
