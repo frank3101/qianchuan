@@ -1,0 +1,25 @@
+name: qianchuan
+
+services:
+  qianchuan:
+    build: .
+    image: ghcr.io/frank3101/qianchuan:latest
+    container_name: qianchuan
+    restart: unless-stopped
+    shm_size: "1gb"          # Chrome 多开必需
+    ports:
+      - "18081:8080"         # Web 控制台
+      - "16080:6080"         # noVNC 远程桌面（扫码登录用）
+    environment:
+      - TZ=Asia/Shanghai
+    volumes:
+      - ./data:/data         # 容器自身数据: 日志/登录态/台账/账号配置(建议保持不动)
+      # 代码目录直接挂载：以后改代码只需上传文件+重启容器，不用再重新构建
+      - ./webui:/app/webui
+      - ./xuanpin:/app/xuanpin
+      - ./dymatrix:/app/dymatrix
+      - ./fx_templates:/app/fx_templates   # 账号固定开头模板（每号一个mp4 + templates.json）
+      - ./supervisord.conf:/app/supervisord.conf
+      # ===== 挂载其他硬盘的文件夹（左侧 = NAS 上的真实路径）=====
+      # 右侧 = 容器内路径；之后在控制台「路径设置」点「浏览」逐层选择即可
+      - /vol2/1000/共享盘/抖音:/抖音

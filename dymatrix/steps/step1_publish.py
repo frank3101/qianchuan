@@ -1,0 +1,702 @@
+# -*- coding: utf-8 -*-
+"""Step1：在创作者中心发布特效视频
+
+已实测校准（账号1 萍艺百货）：
+  发布页        https://creator.douyin.com/creator-micro/content/post/video?enter_from=publish_page
+  上传入口      input[type=file][accept*="video"]  直接 set_input_files
+  标题(30字)    input[placeholder*="作品标题"]
+  正文编辑器    .editor-kit-container (contenteditable)
+  话题输入      聚焦编辑器 execCommand('insertText','#xxx') -> 出联想 -> 点
+                span[class*="tag-hash-view-name"] 第一个建议项（3个话题实测均成功）
+  挂购物车      扩展信息>添加标签 下拉选「购物车」
+                1) input[placeholder*="粘贴商品链接"] 填链接
+                2) 点 span[class*="cart-mybtn"]  即「添加链接」
+                3) 弹出「确认商品」弹窗：商品图/短标题(选填)/自动标题开关
+                   点 button[class*="modal-btn"][class*="primary"] 即「完成编辑」
+                4) 成功标志：页面出现「已选商品 (1)」卡片
+  发布          ⚠ 底部主按钮 = button[class*="primary"][class*="fixed"]
+                （不要用 text="发布"，会命中顶部导航的发布入口 -> 跳 content/upload）
+
+默认不真发：config.publish.confirm=false 时走完挂车就停，标状态「待确认发布」。
+"""
+import datetime
+import json
+import os
+import shutil
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from title_gen import generate, generate_content  # noqa: E402,F401
+from tag_picker import pick_tags  # noqa: E402
+import assets  # noqa: E402
+import copy_lib  # noqa: E402
+import product_meta  # noqa: E402
+
+PUBLISH_URL = ("https://creator.douyin.com/creator-micro/content/post/video"
+               "?enter_from=publish_page")
+S_TIMEOUT = 20000
+
+
+def title_gen_short(src):
+    """商品短标题：优先取「修饰词+品类」，兜底截前10字"""
+    try:
+        from title_gen import subject
+        s = (subject(src or "") or "").strip()
+        if s:
+            return s[:10]
+    except Exception:
+        pass
+    return (src or "好物").strip()[:10]
+
+
+health_low_hit = False    # 本轮该号健康分不足/购物车配额已用完（run.py 检查）
+
+
+def reset_health_low():
+    """每个账号发布前重置健康分信号和通知去重（防跨账号污染）"""
+    global health_low_hit, _HEALTH_ALERT_SENT
+    health_low_hit = False
+    _HEALTH_ALERT_SENT = False
+
+
+def run(page, account, ledger, cfg, products):
+    global health_low_hit
+    results = []
+    used_vids = set()   # 本次会话已抓到的作品ID：发布列表缓存时避免两个商品抓到同一个
+    for p in products:
+        try:
+            _check_health_quota(account, ledger)
+            vid = _publish_one(page, account, ledger, cfg, p, used_vids)
+            results.append(vid)
+        except NotImplementedError:
+            raise
+        except HealthQuotaError as e:
+            # 购物车日/周配额已用完：停止本号后续发布，但不影响已发作品建千川
+            health_low_hit = True
+            ledger.log(account["seq"], "step1_publish", False,
+                       f"{p['pid']}: {e}")
+            print(f"    [健康分限额] {p['pid']}: {str(e)[:200]}")
+            break
+        except HealthLowError as e:
+            # 账号级问题（企微已通知）：记台账后停止该号后续发布；
+            # run.py 检查 health_low_hit 跳过补发，已发布作品的千川计划照常建
+            health_low_hit = True
+            ledger.log(account["seq"], "step1_publish", False,
+                       f"{p['pid']}: {e}")
+            print(f"    [健康分不足] {p['pid']}: {str(e)[:200]}")
+            break
+        except Exception as e:
+            ledger.log(account["seq"], "step1_publish", False, f"{p['pid']}: {e}")
+            print(f"    [失败] {p['pid']}: {str(e)[:300]}")
+    return results
+
+
+def _prod_dir(cfg, product):
+    """商品目录：台账里的商品不带 dir，用 assets_root/pid 拼"""
+    return product.get("dir") or os.path.join(cfg.get("assets_root") or "",
+                                              product["pid"])
+
+
+# 发票资质拦截：商家设「有开票能力的作者才带货」，当前账号没开佣金发票权限，
+# 商品加不进购物车。这类商品其他号也带不了，留着只会每次发布都卡 20s 超时再报错。
+# 命中就把整张商品文件夹移入回收站（选品表 Excel 不动），下次扫描不再选中它。
+_INVOICE_MARKERS = (
+    "有开具发票能力的作者才带货",
+    "支持开具佣金发票",
+    "开具佣金发票",
+)
+
+
+def _invoice_blocked(body):
+    """页面正文是否出现发票资质拦截提示"""
+    return any(m in body for m in _INVOICE_MARKERS)
+
+
+def _remove_invoice_blocked_product(cfg, product):
+    """把发票拦截商品的文件夹移入回收站（可恢复），选品表不删。
+
+    返回回收站路径；移除失败返回空串（不影响主流程报错）。
+    """
+    pid = str(product.get("pid") or "")
+    prod_dir = _prod_dir(cfg, product)
+    root = cfg.get("assets_root") or os.path.dirname(prod_dir.rstrip("/"))
+    if not pid.isdigit() or not os.path.isdir(prod_dir):
+        return ""
+    try:
+        ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        trash_root = os.path.join(os.path.dirname(root.rstrip("/")) or "/data",
+                                  "素材清理回收", f"{ts}-发票拦截")
+        os.makedirs(trash_root, exist_ok=True)
+        shutil.move(prod_dir, os.path.join(trash_root, pid))
+        return trash_root
+    except Exception as e:
+        print(f"    [发票拦截] 商品文件夹移入回收站失败: {e}")
+        return ""
+
+
+class InvoiceBlockedError(RuntimeError):
+    """商品因发票资质被拦截（已移入回收站），跳过、继续下一个"""
+
+
+# 健康分不足拦截：抖音提示「账号健康分不足，无法使用此标签」——购物车标签
+# 被禁用，商品挂不上去，继续发只会反复失败。这是账号级问题（不是商品问题）：
+# ① 企业微信通知「xxx号健康分不足」（每轮任务最多一条）
+# ② 停止该号后续发布（HealthLowError 逐层转成 break，不中断已发布作品的
+#    千川建计划——已发布的计划照常创建）
+_HEALTH_MARKERS = (
+    "账号健康分不足",
+    "健康分不足，无法使用此标签",
+)
+_HEALTH_ALERT_SENT = False    # 每轮任务只推送一次企微通知
+
+
+def _health_low_blocked(body):
+    """页面正文是否出现健康分拦截提示"""
+    return any(m in body for m in _HEALTH_MARKERS)
+
+
+def _notify_health_low(account):
+    """企业微信通知「xxx号健康分不足」；复用 webui/wecom.py，失败不影响发布。"""
+    global _HEALTH_ALERT_SENT
+    if _HEALTH_ALERT_SENT:
+        return
+    _HEALTH_ALERT_SENT = True
+    name = (account or {}).get("name") or \
+        f"{(account or {}).get('seq')}号"
+    try:
+        webui_dir = os.path.join(os.path.dirname(os.path.dirname(
+            os.path.dirname(os.path.abspath(__file__)))), "webui")
+        if webui_dir not in sys.path:
+            sys.path.insert(0, webui_dir)
+        import wecom
+        r = wecom.send_text(
+            f"⚠️ {name}健康分不足\n"
+            f"抖音提示：账号健康分不足，无法使用此标签（购物车挂不了）\n"
+            f"限制：每天最多添加购物车 1 次，每周最多 3 次\n"
+            f"→ 本轮已停止该号后续发布；已发布作品的千川计划照常创建")
+        print(f"    [企微] 健康分通知已推送: {r}")
+    except Exception as e:
+        print(f"    [企微] 健康分通知推送失败: {e}")
+
+
+class HealthLowError(RuntimeError):
+    """账号健康分不足（购物车标签被禁用）：已企微通知，本轮该号停止发布；
+    已发布作品的千川计划照常创建。"""
+
+
+class HealthQuotaError(RuntimeError):
+    """健康分账号购物车日/周配额已用完，停止本号后续发布。"""
+
+
+def _check_health_quota(account, ledger):
+    """健康分账号发布前校验购物车配额：每天 1 次、本周 3 次。"""
+    if not (account or {}).get("health_low"):
+        return
+    today, week = ledger.cart_usage(account["seq"])
+    if today >= 1 or week >= 3:
+        name = (account or {}).get("name") or f"{account.get('seq')}号"
+        raise HealthQuotaError(
+            f"{name}健康分不足，购物车配额已用完"
+            f"（今日 {today}/1 次，本周 {week}/3 次）"
+            f"→ 停止后续发布；已发布作品的千川计划照常创建")
+
+
+def _check_health_low(page, account, body=None):
+    """页面出现健康分拦截提示则企微通知并抛 HealthLowError；否则无事发生。
+    检测本身失败不抛错（不应打断正常发布）。body 已取过时直接传入复用。"""
+    if body is None:
+        try:
+            body = page.inner_text("body")
+        except Exception:
+            return
+    if _health_low_blocked(body):
+        # 持久标记，后续任务在打开页面前就按日/周购物车配额拦截
+        account["health_low"] = True
+        try:
+            import accounts_mgr
+            accounts_mgr.set_flag(account["seq"], "health_low", True)
+        except Exception as e:
+            print(f"    [warn] 健康分标记保存失败: {e}")
+        _notify_health_low(account)
+        name = (account or {}).get("name") or \
+            f"{(account or {}).get('seq')}号"
+        raise HealthLowError(
+            f"账号{name}健康分不足（抖音：账号健康分不足，无法使用此标签）"
+            f"→ 本轮已停止该号后续发布；已发布作品的千川计划照常创建")
+
+
+def prepare_fx(cfg, product, ledger=None, account=None):
+    """抖音发布前把特效视频准备好（发布的就是它）。
+
+    2026-12-05 起统一走「账号固定模板 + 商品素材段」链路：
+      tpl_fx.compose = 模板绿幕换商品图（跟随绿幕变化） + 随机一个素材段。
+    所有账号都必须绑定模板（fx_templates/templates.json）；
+    旧特效视频生成器已下线——商品缺素材段时 compose 内部会现场预生成。
+    没绑定模板的账号直接报错（防止悄悄走回旧生成器）。
+    """
+    prod_dir = _prod_dir(cfg, product)
+    if not os.path.isdir(prod_dir):
+        raise RuntimeError(f"商品目录不存在: {prod_dir}")
+    import tpl_fx
+    tpl = tpl_fx.account_template(account, cfg) if account else None
+    if not tpl:
+        name = (account or {}).get("name") or "?"
+        raise RuntimeError(f"账号 {name} 未绑定开头模板"
+                           f"（fx_templates/templates.json 里没有该号的配置）")
+    fx = tpl_fx.compose(prod_dir, product["pid"], account, cfg=cfg)
+    if fx and os.path.isfile(fx):
+        product["fx_video"] = fx
+        return fx
+    raise RuntimeError("模板拼接失败（检查模板文件/素材段/音乐库）")
+
+
+def _add_declaration(page, decl, tries=3):
+    """发布页添加「自主声明」（默认 内容由AI生成）。
+
+    页面结构：「自主声明」标签行 -> 点开 -> 弹层里点目标声明项 -> 确定。
+    已选过（页面出现声明名且无「请选择自主声明」占位）则跳过。
+    失败重试 tries 次，仍失败截图 debug_declaration.png 并抛错（发布中断，
+    保证每条作品都带声明）。
+    """
+    for i in range(1, tries + 1):
+        try:
+            body = page.inner_text("body")
+            if decl in body and "请选择自主声明" not in body:
+                print(f"    [自主声明] 已有「{decl}」，跳过")
+                return
+            # 1) 点开「自主声明」行：找精确文本叶子节点，向上找到含占位文案的行容器
+            opened = page.evaluate("""(label) => {
+              const leaf = [...document.querySelectorAll('div,span,p')]
+                .find(e => !e.children.length &&
+                       (e.textContent||'').trim() === '自主声明');
+              if (!leaf) return 'NO_ROW';
+              let n = leaf, row = null;
+              while (n && n !== document.body) {
+                if ((n.textContent||'').includes('请选择自主声明')) { row = n; break; }
+                if ((n.textContent||'').length > 400) break;
+                n = n.parentElement;
+              }
+              (row || leaf.parentElement || leaf).click();
+              return 'OK';
+            }""", decl)
+            if opened != 'OK':
+                raise RuntimeError('页面上没有「自主声明」行')
+            page.wait_for_timeout(1500)
+            # 2) 弹层里点目标声明项（取精确文本的叶子节点，优先弹层内最后一个）
+            picked = page.evaluate("""(label) => {
+              const els = [...document.querySelectorAll('div,span,li,label')]
+                .filter(e => !e.children.length &&
+                        (e.textContent||'').trim() === label);
+              if (!els.length) return false;
+              els[els.length - 1].click();
+              return true;
+            }""", decl)
+            if not picked:
+                raise RuntimeError(f'弹层里没有「{decl}」选项')
+            page.wait_for_timeout(800)
+            # 3) 弹层若有「确定/保存」按钮则点掉
+            page.evaluate("""() => {
+              const btns = [...document.querySelectorAll('button')]
+                .filter(b => ['确定','保存'].includes((b.textContent||'').trim())
+                         && b.offsetParent !== null);
+              if (btns.length) btns[btns.length - 1].click();
+            }""")
+            page.wait_for_timeout(1200)
+            body = page.inner_text("body")
+            if decl in body:
+                print(f"    [自主声明] 已添加「{decl}」")
+                return
+            raise RuntimeError('声明后页面未见声明名（可能没生效）')
+        except Exception as e:
+            print(f"    [自主声明] 第 {i}/{tries} 次失败: {e}")
+            if i == tries:
+                try:
+                    shot = os.path.join(os.path.dirname(os.path.dirname(
+                        os.path.abspath(__file__))), "debug_declaration.png")
+                    page.screenshot(path=shot)
+                    print(f"    [debug] 截图: {shot}")
+                except Exception:
+                    pass
+                raise RuntimeError(f"自主声明添加失败: {e}") from e
+            page.wait_for_timeout(2000)
+
+
+def _publish_one(page, account, ledger, cfg, product, used_vids=None):
+    seq = account["seq"]
+    used_vids = used_vids if used_vids is not None else set()
+    _check_health_quota(account, ledger)
+    # ---------- 0. 特效视频：抖音要发就是这个文件，发布前先备好（轮换/模板） ----------
+    fx = prepare_fx(cfg, product, ledger, account=account)
+    print(f"    [特效视频] {os.path.basename(fx)}")
+    meta = product_meta.get(cfg, product["pid"])
+    title_src = meta["title"] or product["pid"]
+    # 文案：优先取「文案库」里批量预生成的；没有库存才现场调 AI
+    lib = copy_lib.peek(cfg, product["pid"])
+    if lib:
+        content = lib
+        content["desc"] = ""
+        content["engine"] = "文案库"
+        import title_gen as _tg
+        cc = cfg.get("content") or {}
+        _tg._fit_qc(content, tag_count=int(cc.get("tag_count", 5)),
+                    budget=int(cc.get("qc_budget", _tg.QC_BUDGET)))
+    else:
+        content = generate_content(cfg, product["pid"], product_title=title_src)
+        try:
+            copy_lib.add(cfg, product["pid"], content,
+                         model=(cfg.get("ai") or {}).get("model", ""))
+        except Exception as e:
+            print(f"    [warn] 文案入库失败: {e}")
+    desc = content["title"]
+    seeds = content["tag_seeds"]
+    need = int((cfg.get("content") or {}).get("tag_count", 5))
+    if not seeds:   # 文案库里只写了标题没话题：按标题自动补种子
+        import title_gen as _tg3
+        seeds = [t.lstrip("#＃") for t in _tg3.build_tags(desc, max(need, 3))]
+        content["tag_seeds"] = seeds
+        if seeds:
+            print(f"    [话题] 没写话题，按标题补种子：{' '.join(seeds[:3])}")
+    engine = content.get("engine", "local")
+    print(f"    [文案/{engine}] {desc}")
+    print(f"    [话题种子] {' '.join(seeds[:need + 3])}")
+
+    # ---------- 1. 打开发布页 + 上传 ----------
+    page.goto(PUBLISH_URL, wait_until="domcontentloaded", timeout=60000)
+    # 上传框是 hidden 元素，只能等 attached，不能等 visible
+    page.wait_for_selector("input[type=file][accept*='video']",
+                           state="attached", timeout=45000)
+    page.set_input_files("input[type=file][accept*='video']",
+                         product["fx_video"], timeout=120000)
+    page.wait_for_selector("input[placeholder*='作品标题']",
+                           timeout=180000)
+    # 等视频转码推进（否则后续挂车/发布会因视频未就绪被阻）
+    page.wait_for_timeout(9000)
+
+    # ---------- 2. 标题 + 简介 + 话题 ----------
+    page.fill("input[placeholder*='作品标题']", desc, timeout=15000)
+    editor = page.locator(".editor-kit-container").first
+
+    def _caret_end():
+        """光标移到编辑器末尾"""
+        page.evaluate("""() => {
+          const ed = document.querySelector('.editor-kit-container');
+          ed.focus();
+          const r = document.createRange();
+          r.selectNodeContents(ed); r.collapse(false);
+          const s = window.getSelection(); s.removeAllRanges(); s.addRange(r);
+        }""")
+
+    def _chip_ok(tag):
+        return page.evaluate(
+            """(t) => [...document.querySelectorAll('div[data-mention]')]
+                 .some(e => e.textContent.includes(t))""", tag)
+
+    # 2.1 只填标题和话题，不写简介正文（千川 55 字预算）
+    #     先清空编辑器：中断过的上一次可能留下草稿（旧话题蓝条会占位，
+    #     导致本次话题插不进去、蓝条校验失败）
+    page.click(".editor-kit-container", timeout=15000)
+    page.wait_for_timeout(400)
+    for _ in range(3):
+        left = page.evaluate(
+            """() => {
+              const ed = document.querySelector('.editor-kit-container');
+              return ed ? ed.innerText.replace(/\\s+/g, '').length : 0;
+            }""")
+        if not left:
+            break
+        page.keyboard.press("Control+a")
+        page.wait_for_timeout(150)
+        page.keyboard.press("Delete")
+        page.wait_for_timeout(400)
+        print(f"    [清空草稿] 编辑器残留 {left} 字，已清")
+    _caret_end()
+    page.wait_for_timeout(300)
+
+    # 2.2 话题：逐个种子词输入 -> 读联想列表播放量 -> 选最热的一项
+    #     （必须真实键盘输入，页面才会弹联想；点击坐标点击联想行）
+    tags = pick_tags(page, seeds, need=need)
+    chips = page.evaluate(
+        """() => [...document.querySelectorAll('div[data-mention]')]
+             .map(e => e.textContent.trim())""")
+    ok = sum(1 for t in tags if t in chips)
+    print(f"    [话题] 选中 {len(tags)} 个，蓝条确认 {ok} 个: {' '.join(tags)}")
+    if ok < len(tags):
+        raise RuntimeError(f"话题蓝条缺失: 选中{tags} 页面{chips}")
+
+    # 2.3 复查总字数（标题 + 话题 ≤ qc_budget，千川 55 上限留余量）
+    #     联想里挑的「热词」可能比种子词长，靠这里兜底截标题
+    budget = int((cfg.get("content") or {}).get("qc_budget", 45))
+    total = len(desc) + sum(len(t) for t in tags)
+    if total > budget:
+        room = budget - sum(len(t) for t in tags)
+        if room >= 6:
+            short = desc[:room]
+            for p in ("，", "。", "？", "！", "；", "、"):
+                i = short.rfind(p)
+                if i >= room - 6:
+                    short = short[:i]
+                    break
+            short = short.rstrip("，。？！；、 　")
+            page.fill("input[placeholder*='作品标题']", short, timeout=10000)
+            print(f"    [长度] {total}字 超预算{budget}，标题改为「{short}」({len(short)}字)")
+            desc = short
+        else:
+            print(f"    [长度] {total}字 超预算{budget}，但话题已占满，保留原标题")
+
+    # ---------- 3. 挂购物车 ----------
+    cart = meta["cart"]
+    # 3.1 「添加标签」下拉默认是「位置」，需先切到「购物车」才会出现链接输入框
+    #     2026-11-09：偶发「找不到『添加标签』下拉」（面板渲染慢、或外层
+    #     容器多包一层文字导致文本长度超过旧阈值）。改为：取「最内层的
+    #     添加标签文字节点」再向上找 semi-select 容器点开，整段轮询重试
+    #     6 次；全部失败先截图留证再报错，不再一击即溃。
+    OPEN_TAG_JS = """() => {
+      const vis = e => { const r = e.getBoundingClientRect();
+          return r.width > 0 && r.height > 0; };
+      let label = null, best = 61;
+      for (const e of document.querySelectorAll('div,span,label,p')) {
+        const t = (e.textContent || '').trim();
+        if (!t.includes('添加标签') || t.length >= best) continue;
+        if (!vis(e)) continue;
+        label = e; best = t.length;
+      }
+      if (!label) return 'no-label';
+      label.scrollIntoView({block: 'center'});
+      let n = label;
+      for (let i = 0; i < 6 && n && n.tagName !== 'BODY';
+           i++, n = n.parentElement) {
+        const sel = n.querySelector('.semi-select');
+        if (sel) {
+          (sel.querySelector('.semi-select-selection') || sel).click();
+          return 'clicked';
+        }
+      }
+      label.click();          // 兜底：有的版本点文字本身也能展开下拉
+      return 'label-clicked';
+    }"""
+    CART_OPT_JS = """() => {
+      const opt = Array.from(document.querySelectorAll('.semi-select-option'))
+        .find(e => e.innerText.trim() === '购物车');
+      if (!opt) throw new Error('下拉里没有「购物车」选项');
+      opt.click();
+    }"""
+    for i in range(6):
+        if i:
+            try:            # 关掉可能开着的下拉再重试（避免层层叠加）
+                page.keyboard.press("Escape")
+                page.wait_for_timeout(500)
+            except Exception:
+                pass
+        st = page.evaluate(OPEN_TAG_JS)
+        page.wait_for_timeout(1000)
+        try:
+            page.evaluate(CART_OPT_JS)
+            break
+        except Exception as e:
+            print(f"    [挂车] 切「购物车」第 {i + 1}/6 次没成功"
+                  f"（{st}: {str(e).splitlines()[0][:70]}），重试…")
+    else:
+        try:
+            shot = os.path.join(os.path.dirname(os.path.dirname(
+                os.path.abspath(__file__))), "debug_addtag_fail.png")
+            page.screenshot(path=shot)
+            body = page.inner_text("body")
+            i = body.find("添加标签")
+            print(f"    [debug] 截图: {shot}")
+            print(f"    [debug] 添加标签区域: {body[max(0, i - 40):i + 160]!r}")
+        except Exception:
+            pass
+        # 购物车选项可能因健康分不足被禁用：先查拦截提示再报普通错误
+        _check_health_low(page, account)
+        raise RuntimeError("找不到「添加标签」下拉（重试 6 次未果，"
+                           "截图 debug_addtag_fail.png）")
+    page.wait_for_timeout(1800)
+
+    # 3.2 粘贴商品链接 -> 添加链接
+    link_input = "input[placeholder*='商品链接']"
+    page.wait_for_selector(link_input, timeout=S_TIMEOUT)
+    page.fill(link_input, cart, timeout=S_TIMEOUT)
+    page.wait_for_timeout(800)
+    page.locator("span[class*='cart-mybtn']").first.click(timeout=S_TIMEOUT)
+    page.wait_for_timeout(3000)
+
+    # 3.2.1 发票资质拦截检测：商家设「有开票能力的作者才带货」时，添加链接后
+    #       顶部出红框提示、商品根本加不进购物车，后续 3.3 等短标题弹窗会白等
+    #       20s 超时。这类商品其他号也带不了——命中即移入回收站(选品表保留)，
+    #       抛专属异常让 run() 跳过它、继续下一个，避免反复卡住/报错。
+    try:
+        _body = page.inner_text("body")
+        # 3.2.0 健康分拦截（账号级）：企微通知 + 抛 HealthLowError 停止该号发布
+        _check_health_low(page, account, _body)
+        if _invoice_blocked(_body):
+            pid_s = str(product.get("pid") or "")
+            trash = _remove_invoice_blocked_product(cfg, product)
+            msg = (f"商品需开票资质（有开具发票能力的作者才带货），"
+                   f"其他号也无法挂车，已移入回收站"
+                   f"（{os.path.basename(trash) if trash else '移除失败'}）"
+                   f"；选品表保留")
+            print(f"    [发票拦截] {pid_s}: {msg}")
+            raise InvoiceBlockedError(msg)
+    except (InvoiceBlockedError, HealthLowError):
+        raise
+    except Exception:
+        pass    # 检测本身失败不应打断正常发布
+
+    # 3.3 「编辑商品」弹窗：商品短标题为必填（最多10字），填完才能点「完成编辑」
+    fixed_short = ((cfg.get("cart") or {}).get("short_title") or "").strip()
+    short_title = fixed_short or title_gen_short(meta["title"])
+    page.wait_for_selector("input[placeholder*='商品短标题']", timeout=S_TIMEOUT)
+    page.fill("input[placeholder*='商品短标题']", short_title, timeout=S_TIMEOUT)
+    page.wait_for_timeout(800)
+    confirm = page.locator("button[class*='modal-btn'][class*='primary']").first
+    confirm.wait_for(state="visible", timeout=S_TIMEOUT)
+    confirm.click(timeout=S_TIMEOUT)
+    page.wait_for_timeout(2500)
+
+    body = page.inner_text("body")
+    if "已添加商品" not in body and "已选商品" not in body:
+        # 兜底检测：健康分不足时购物车标签被禁、商品挂不上去（debug 截图
+        # 场景）。命中则企微通知 + 停止该号发布，不报普通挂车失败。
+        _check_health_low(page, account, body)
+        try:
+            shot = os.path.join(os.path.dirname(os.path.dirname(
+                os.path.abspath(__file__))), "debug_cart_fail.png")
+            page.screenshot(path=shot)
+            i = body.find("添加标签")
+            print(f"    [debug] 截图: {shot}")
+            print(f"    [debug] 添加标签区域: {body[i:i+160]!r}")
+        except Exception:
+            pass
+        raise RuntimeError("购物车未挂载成功（页面无「已添加商品」卡片）")
+
+    # 真正添加成功才计次；即使后续发布失败，平台侧的添加次数也已消耗。
+    ledger.record_cart_add(seq, product["pid"])
+    if account.get("health_low"):
+        used_today, used_week = ledger.cart_usage(seq)
+        print(f"    [健康分限额] 购物车已添加：今日 {used_today}/1 次，"
+              f"本周 {used_week}/3 次")
+
+    # ---------- 3.4 自主声明（默认「内容由AI生成」，可配置）----------
+    # config.publish.declaration = "" 可跳过
+    decl = ((cfg.get("publish") or {}).get("declaration")
+            if isinstance(cfg.get("publish"), dict) else None)
+    if decl is None:
+        decl = "内容由AI生成"
+    if decl:
+        _add_declaration(page, decl)
+
+    # ---------- 4. 发布（默认不真发）----------
+    confirm_publish = bool((cfg.get("publish") or {}).get("confirm", False))
+    if not confirm_publish:
+        try:
+            shot = os.path.join(os.path.dirname(os.path.dirname(
+                os.path.abspath(__file__))), "rehearse_ready.png")
+            page.screenshot(path=shot, full_page=False)
+            print(f"    [截图] {shot}")
+        except Exception:
+            pass
+        ledger.update(seq, status="待确认发布", current_step="step1就绪",
+                      error="")
+        ledger.log(seq, "step1_publish", True,
+                   f"[演练] {product['pid']} 上传+标题+话题+挂车+自主声明就绪，未点发布")
+        print("    [演练模式] 内容已就绪但未点发布（config.publish.confirm=false）")
+        return {"pid": product["pid"], "vid": "", "dry_run": True}
+
+    btn = page.locator("button[class*='primary'][class*='fixed']").last
+    btn.wait_for(state="visible", timeout=S_TIMEOUT)
+    before_url = page.url
+    btn.click(timeout=S_TIMEOUT)
+    # 发布成功：离开发布页（跳 content/upload 或 content/manage）
+    for _ in range(30):
+        page.wait_for_timeout(1000)
+        if "/content/post/" not in page.url:
+            break
+    else:
+        raise RuntimeError(f"点击发布后未离开发布页，可能发布失败: {page.url}")
+
+    vid = _grab_latest_vid(page, desc, exclude=used_vids)
+    if vid:
+        used_vids.add(vid)
+    old = json.loads((ledger.get(seq) or {}).get("published_video_ids") or "[]")
+    ledger.update(seq,
+                  published_video_ids=json.dumps(old + ([vid] if vid else [])),
+                  status="已发布", current_step="step1完成", error="")
+    # 存档：step2 千川标题要一字不差复用，step3 隐藏要按作品ID定位
+    _save_last(seq, product["pid"], desc, tags, vid)
+    if lib:
+        try:
+            copy_lib.mark_used(cfg, lib["id"], seq, vid)
+        except Exception as e:
+            print(f"    [warn] 标记文案已用失败: {e}")
+    ledger.log(seq, "step1_publish", True,
+               f"{product['pid']} 已发布 vid={vid} 标题={desc}|"
+               f"话题={' '.join(tags)} 引擎={engine} "
+               f"url {before_url} -> {page.url}")
+    return {"pid": product["pid"], "vid": vid, "dry_run": False}
+
+
+def _save_last(seq, pid, desc, tags, vid):
+    """把本条作品的关键信息写进 last_publish.json（多账号用列表追加）
+    desc=作品标题（千川标题复用它）"""
+    p = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                     "last_publish.json")
+    try:
+        data = json.load(open(p, encoding="utf-8"))
+    except Exception:
+        data = []
+    data.append({"seq": seq, "pid": pid, "title": desc, "desc": desc,
+                 "body": "", "tags": tags, "vid": vid,
+                 "ts": __import__("time").strftime("%Y-%m-%d %H:%M:%S")})
+    with open(p, "w", encoding="utf-8") as f:
+        json.dump(data[-50:], f, ensure_ascii=False, indent=1)
+
+
+def _grab_latest_vid(page, desc, exclude=frozenset()):
+    """发布后抓本次作品的 aweme_id。
+    1) 发布成功后页面/弹窗里常有 /video/<id> 链接（最准，不用离开当前页）
+    2) 内容管理页最新作品列表：取第一个不在 exclude 里的
+       （列表可能因缓存没刷新，连发多条会拿到同一条 -> 用 exclude 排除）
+    3) 兜底：抖音个人主页第一个卡片"""
+    def _from_page(p, n=6):
+        try:
+            vids = p.evaluate("""() => {
+              const out = [];
+              for (const a of document.querySelectorAll(
+                      'a[href*="video"],a[href*="item"]')) {
+                const m = (a.href||'').match(/(?:video|item)[\\/](\\d{15,25})/);
+                if (m) out.push(m[1]);
+              }
+              return Array.from(new Set(out)).slice(0, 10);
+            }""")
+            return vids or []
+        except Exception:
+            return []
+
+    # 1) 当前页面（发布成功提示里通常带作品链接）
+    vids = [v for v in _from_page(page) if v not in exclude]
+    if vids:
+        return vids[0]
+
+    # 2) 内容管理页
+    try:
+        if "/content/manage" not in page.url:
+            page.goto("https://creator.douyin.com/creator-micro/content/manage",
+                      wait_until="domcontentloaded", timeout=45000)
+            page.wait_for_timeout(6000)
+        for _ in range(3):
+            vids = [v for v in _from_page(page) if v not in exclude]
+            if vids:
+                return vids[0]
+            page.wait_for_timeout(4000)   # 列表缓存没刷新，再等等重试
+    except Exception:
+        pass
+    # 3) 个人主页
+    try:
+        page.goto("https://www.douyin.com/user/self",
+                  wait_until="domcontentloaded", timeout=45000)
+        page.wait_for_timeout(6000)
+        vids = [v for v in _from_page(page) if v not in exclude]
+        return vids[0] if vids else ""
+    except Exception:
+        return ""

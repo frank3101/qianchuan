@@ -1,0 +1,33 @@
+# 账号模板（B01-B13.mp4 + templates.json 含账号名，属私人资产，绝不上传 GitHub）
+# 新设备部署时从旧 NAS 手动复制 fx_templates 目录过去
+fx_templates/
+
+# 运行数据：登录态、发布记录、账号配置、API Key，绝不能上传
+data/
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+
+# Python 缓存
+__pycache__/
+*.py[cod]
+
+# 临时部署/调试脚本：部分含 NAS 地址和密码
+_*.py
+_*.sh
+deploy_*.py
+fix_settings.py
+verify_tplfx.py
+
+# 调试截图和日志
+_*_fail.png
+debug_*.png
+rehearse_ready.png
+*.log
+*.bak
+*.tmp
+
+# 本地环境变量
+.env
+.env.*

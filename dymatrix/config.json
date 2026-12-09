@@ -1,0 +1,77 @@
+{
+  "accounts_file": "/data/dymatrix/accounts.json",
+  "db_file": "ledger.db",
+  "assets_root": "/data/素材",
+  "selection_sheet": "/data/选品结果.xlsx",
+  "product_overrides": {
+    "3570452248377089419": {
+      "title": "Double Cabin身体乳专用扑 超大超厚 不脏手素颜霜身体油涂抹神器",
+      "cart": ""
+    }
+  },
+  "export_xlsx": "任务台账.xlsx",
+  "browser": {
+    "channel": "chrome",
+    "headless": false,
+    "offscreen": true,
+    "viewport_width": 1440,
+    "viewport_height": 900,
+    "locale": "zh-CN"
+  },
+  "publish_rule": [
+    {
+      "min_fans": 10000,
+      "publish_count": 10
+    },
+    {
+      "min_fans": 3000,
+      "publish_count": 5
+    },
+    {
+      "min_fans": 0,
+      "publish_count": 1
+    }
+  ],
+  "fans_precision_zone": [
+    [
+      9500,
+      10600
+    ],
+    [
+      2800,
+      3300
+    ]
+  ],
+  "fans_refresh_days": 7,
+  "publish": {
+    "confirm": true,
+    "note": "confirm=false 时只把内容准备好（上传+标题+话题+挂车），不点发布按钮；确认流程无误后改成 true 才会真正提交"
+  },
+  "cart": {
+    "short_title": "视频同款",
+    "note": "挂购物车弹窗里的「商品短标题」，必填、最多10字；留空则按商品标题自动提取"
+  },
+  "throttle": {
+    "action_delay_min_sec": 8,
+    "action_delay_max_sec": 25,
+    "account_gap_min_sec": 60,
+    "account_gap_max_sec": 180,
+    "daily_publish_limit_per_account": 0,
+    "daily_qianchuan_limit_per_account": 1
+  },
+  "ai_title": {
+    "backend": "template",
+    "api_base": "",
+    "api_key_env": "",
+    "model": ""
+  },
+  "flow": {
+    "auto_qc": true,
+    "auto_pause": true,
+    "auto_hide": true,
+    "note": "publish 流程开关：抖音发布后是否自动 1)千川建计划 2)批量暂停计划 3)作品设私密"
+  },
+  "qianchuan": {
+    "daily_budget": 300
+  }
+}

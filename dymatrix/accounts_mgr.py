@@ -1,0 +1,247 @@
+# -*- coding: utf-8 -*-
+"""账号管理：按「账号数量」自动创建 N 个独立 Chrome 数据目录 + accounts.json。
+
+不依赖任何现成的快捷方式：打开软件 → 账号管理 → 填数量 → 生成，
+就有了 Chrome1…ChromeN 各自独立的登录态，每个号登录一次，长期保持。
+"""
+import json
+import os
+import subprocess
+import sys
+
+import app_settings
+
+DOUYIN_HOME = "https://creator.douyin.com/creator-micro/home"
+
+CHROME_CANDIDATES = [
+    os.environ.get("DYM_CHROME", ""),
+    "/usr/bin/google-chrome-stable",
+    "/usr/bin/google-chrome",
+    "/opt/google/chrome/chrome",
+    r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+    r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+    os.path.expandvars(r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe"),
+    os.path.expandvars(r"%PROGRAMFILES%\Google\Chrome\Application\chrome.exe"),
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+]
+
+
+def accounts_path():
+    """accounts.json 位置：优先取 config.json 的 accounts_file（支持绝对路径）"""
+    try:
+        cfg = app_settings.load_config()
+        p = cfg.get("accounts_file", "")
+        if p:
+            return app_settings.resolve(p)
+    except Exception:
+        pass
+    return os.path.join(app_settings.app_dir(), "accounts.json")
+
+
+def chrome_exe():
+    """定位本机 Chrome（装在哪都能找到）"""
+    for p in CHROME_CANDIDATES:
+        if p and os.path.isfile(p):
+            return p
+    if sys.platform == "win32":
+        try:
+            import winreg
+            sub = r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe"
+            for root in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+                try:
+                    k = winreg.OpenKey(root, sub)
+                    v = winreg.QueryValue(k, None)
+                    if v and os.path.isfile(v):
+                        return v
+                except OSError:
+                    continue
+        except Exception:
+            pass
+    return ""
+
+
+def default_profile_root():
+    """账号数据目录默认位置：设置里填了就用，否则 D:\\data\\google，再否则程序数据目录"""
+    s = app_settings.load_settings()
+    p = (s.get("paths") or {}).get("browser_profile") or ""
+    if p:
+        return app_settings.resolve(p)
+    if sys.platform == "win32" and os.path.isdir(r"D:\data\google"):
+        return r"D:\data\google"
+    return os.path.join(app_settings.data_dir(), "browser_profiles")
+
+
+def load_accounts():
+    p = accounts_path()
+    if not os.path.exists(p):
+        return []
+    try:
+        data = json.load(open(p, encoding="utf-8"))
+        return data if isinstance(data, list) else []
+    except Exception:
+        return []
+
+
+def save_accounts(rows):
+    p = accounts_path()
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    tmp = p + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(rows, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, p)
+    return p
+
+
+# 账号级开关（存在 accounts.json 的账号记录里）
+FLAG_ONE_BY_ONE = "one_by_one"      # 逐条发布：发一条 → 建计划 → 立刻设私密 → 下一条
+FLAG_HEALTH_LOW = "health_low"      # 健康分不足：购物车每天 1 次、每周 3 次
+FLAG_BANNED = "banned"              # 封禁：发布/补建/演练一律跳过该号（不发布任何作品）
+
+
+def one_by_one(acc):
+    """该账号是否开启「逐条发布 + 即时私密」模式（防作品被判违规扣健康分）。"""
+    return bool((acc or {}).get(FLAG_ONE_BY_ONE))
+
+
+def health_low(acc):
+    """该账号是否被标记为「健康分不足」。
+    购物车每天最多添加 1 次、每周最多 3 次；完全跳过请用「封禁」。"""
+    return bool((acc or {}).get(FLAG_HEALTH_LOW))
+
+
+def banned(acc):
+    """该账号是否被标记为「封禁」——每天发布直接跳过，不发布任何作品。
+    只拦发布/补建/演练这类会公开或发布作品的动作；
+    隐藏作品/暂停计划/粉丝采集照常执行（安全操作，反而更该做）。"""
+    return bool((acc or {}).get(FLAG_BANNED))
+
+
+def set_flag(seq, key, value):
+    """设置/清除某个账号的开关并落盘，返回是否成功。"""
+    rows = load_accounts()
+    hit = False
+    for a in rows:
+        try:
+            if int(a.get("seq", 0)) != int(seq):
+                continue
+        except (TypeError, ValueError):
+            continue
+        if value:
+            a[key] = value
+        else:
+            a.pop(key, None)
+        hit = True
+        break
+    if hit:
+        save_accounts(rows)
+    return hit
+
+
+def _write_launcher(path, chrome, udd):
+    """生成双击即用该号登录态的启动脚本（.cmd / .command）"""
+    if sys.platform == "win32":
+        body = (
+            "@echo off\r\n"
+            "rem 双击用这个号的独立浏览器（登录态保存在下面这个目录里）\r\n"
+            f'start "" "{chrome}" --user-data-dir="{udd}" '
+            f"--no-first-run --no-default-browser-check \"{DOUYIN_HOME}\"\r\n"
+        )
+        with open(path, "w", encoding="gbk", errors="replace") as f:
+            f.write(body)
+    else:
+        body = (
+            "#!/bin/bash\n"
+            f'"{chrome}" --user-data-dir="{udd}" '
+            f"--no-first-run --no-default-browser-check \"{DOUYIN_HOME}\" &\n"
+        )
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(body)
+        os.chmod(path, 0o755)
+
+
+def build(root, count, prefix="抖音", launchers=True):
+    """创建/补齐 count 个账号（保留已有目录与登录态，不删除任何东西）。
+
+    返回 dict(accounts, created, launcher_dir, root)
+    """
+    root = app_settings.resolve(root) if root else default_profile_root()
+    os.makedirs(root, exist_ok=True)
+    old = {a["seq"]: a for a in load_accounts()}
+    accounts, created = [], []
+    for seq in range(1, int(count) + 1):
+        udd = os.path.join(root, f"Chrome{seq}")
+        if not os.path.isdir(udd):
+            os.makedirs(udd, exist_ok=True)
+            created.append(udd)
+        old_rec = old.get(seq) or {}
+        name = old_rec.get("name") or f"{prefix}{seq}"
+        if not name.startswith(prefix) and prefix:
+            name = f"{prefix}{seq}" if name.startswith("抖音") else name
+        rec = {"seq": seq, "name": name, "user_data_dir": udd}
+        # 保留账号级自定义设置（如 one_by_one 逐条发布模式），
+        # 否则每次「生成/更新账号」都会把开关冲掉
+        for k, v in old_rec.items():
+            if k not in rec:
+                rec[k] = v
+        accounts.append(rec)
+
+    launcher_dir = ""
+    chrome = chrome_exe()
+    if launchers and chrome:
+        launcher_dir = os.path.join(root, "启动脚本")
+        os.makedirs(launcher_dir, exist_ok=True)
+        ext = ".cmd" if sys.platform == "win32" else (".command" if sys.platform == "darwin" else ".sh")
+        for a in accounts:
+            _write_launcher(
+                os.path.join(launcher_dir, f"{a['name']}{ext}"),
+                chrome, a["user_data_dir"])
+
+    save_accounts(accounts)
+
+    # 同步台账（有 ledger 就同步，失败不影响账号生成）
+    try:
+        from ledger import Ledger
+        Ledger(app_settings.load_config()).sync_accounts(accounts)
+    except Exception:
+        pass
+
+    # 记到设置里，下次默认用同一个目录
+    try:
+        s = app_settings.load_settings()
+        s.setdefault("paths", {})["browser_profile"] = root
+        app_settings.save_settings(s)
+    except Exception:
+        pass
+    return {"accounts": accounts, "created": created,
+            "launcher_dir": launcher_dir, "root": root, "chrome": chrome}
+
+
+def open_browser(account, url=DOUYIN_HOME):
+    """用该号的数据目录打开 Chrome，供手动扫码登录"""
+    chrome = chrome_exe()
+    if not chrome:
+        raise RuntimeError("没找到本机 Chrome，请先安装 Google Chrome")
+    udd = account["user_data_dir"]
+    os.makedirs(udd, exist_ok=True)
+    args = [chrome, f"--user-data-dir={udd}", "--no-first-run",
+            "--no-default-browser-check", url]
+    subprocess.Popen(args, close_fds=True)
+
+
+def summary():
+    """一行状态：N 个账号，多少个已建目录/已登录（有 Cookies 文件就算登录过）"""
+    rows = load_accounts()
+    ready = 0
+    for a in rows:
+        ck = os.path.join(a.get("user_data_dir", ""), "Default", "Network", "Cookies")
+        if os.path.isfile(ck):
+            ready += 1
+    return {"total": len(rows), "logged": ready,
+            "root": (rows[0]["user_data_dir"].rsplit(os.sep, 1)[0]
+                     if rows else "")}
+
+
+if __name__ == "__main__":
+    print("Chrome:", chrome_exe() or "未找到")
+    print("默认账号目录:", default_profile_root())
+    print("现有账号:", summary())

@@ -1,0 +1,183 @@
+# -*- coding: utf-8 -*-
+"""公用工具: 专用 Chrome 启动、页面定位、选品清单(last_selected.json)读写"""
+import json, os, time, urllib.request
+
+# 本会话存在 HTTP_PROXY, 必须让 localhost/127.0.0.1 绕过代理, 否则 CDP(9222) 会 502
+_no = os.environ.get("NO_PROXY", "")
+for _h in ("127.0.0.1", "localhost", "::1"):
+    if _h not in _no:
+        _no = (_no + "," + _h) if _no else _h
+os.environ["NO_PROXY"] = _no
+os.environ["no_proxy"] = _no
+
+CDP = "http://127.0.0.1:9222"
+from paths import APP_DIR
+HERE = APP_DIR
+PROFILE = os.environ.get("XP_PROFILE") or os.path.join(HERE, "chrome-profile")
+LAST_SELECTED = os.path.join(HERE, "last_selected.json")
+
+# 百应选品广场 / 罗盘商品榜单
+SELECT_URL = "https://buyin.jinritemai.com/dashboard/merch-picking-library"
+COMPASS_URL = "https://compass.jinritemai.com/shop/chance/product-rank"
+
+# 2026-11-25 选品广场改版：卡片锚点改为「加选品车」按钮
+# （旧 data-react-components="SummaryCommodityCard" 已全部消失，
+# index_module__card 类被大量非商品模块复用不可靠）
+CARD_SEL = 'button.add-cart'
+
+CHROME_CANDIDATES = [
+    os.environ.get("XP_CHROME", ""),
+    "/usr/bin/google-chrome-stable",
+    "/usr/bin/google-chrome",
+    "/opt/google/chrome/chrome",
+    r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+    r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+    os.path.expandvars(r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe"),
+]
+
+
+def log(msg):
+    print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
+
+
+def cdp_alive(timeout=1.0):
+    try:
+        urllib.request.urlopen(f"{CDP}/json/version", timeout=timeout)
+        return True
+    except Exception:
+        return False
+
+
+def _chrome_exe():
+    for p in CHROME_CANDIDATES:
+        if p and os.path.exists(p):
+            return p
+    raise FileNotFoundError("未找到 chrome.exe, 可用环境变量 XP_CHROME 指定路径")
+
+
+def clean_singletons(profile):
+    """清理 Chrome profile 的残留锁文件(容器重建/异常退出后会导致 Chrome 静默退出)"""
+    for f in ("SingletonLock", "SingletonSocket", "SingletonCookie"):
+        p = os.path.join(profile, f)
+        try:
+            if os.path.lexists(p):
+                os.remove(p)
+        except OSError:
+            pass
+
+
+def ensure_chrome(start_url=SELECT_URL):
+    """CDP 不通时用专用 profile 启动 Chrome(登录态已持久化)"""
+    if cdp_alive():
+        return True
+    import subprocess
+    exe = _chrome_exe()
+    os.makedirs(PROFILE, exist_ok=True)
+    clean_singletons(PROFILE)
+    args = [exe, "--remote-debugging-port=9222", f"--user-data-dir={PROFILE}",
+            "--no-first-run", "--no-default-browser-check",
+            "--no-sandbox", "--disable-dev-shm-usage",
+            "--disable-blink-features=AutomationControlled", "--window-size=1440,900",
+            start_url]
+    if os.name == "nt":
+        DETACHED = 0x00000008 | 0x00000200   # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+        popen_kw = {"creationflags": DETACHED, "stdout": subprocess.DEVNULL,
+                    "stderr": subprocess.DEVNULL, "stdin": subprocess.DEVNULL}
+    else:
+        # Linux 容器: 输出写入 /data/logs/chrome.log, 失败原因可查
+        logf = open(os.path.join(os.environ.get("PIPE_DATA_DIR", "/data"),
+                                 "logs", "chrome.log"), "ab", buffering=0)
+        popen_kw = {"start_new_session": True, "stdout": logf,
+                    "stderr": subprocess.STDOUT, "stdin": subprocess.DEVNULL}
+    log(f"启动 Chrome: {exe} | profile={PROFILE} | DISPLAY={os.environ.get('DISPLAY')}")
+    proc = subprocess.Popen(args, **popen_kw)
+    for _ in range(120):          # 最长等 60 秒(NAS 冷启动较慢)
+        time.sleep(0.5)
+        if cdp_alive():
+            log("Chrome 已自动启动(专用 profile)")
+            return True
+        if proc.poll() is not None:
+            break
+    # 失败诊断: 把 Chrome 的真实报错写进任务日志
+    alive = proc.poll() is None
+    log(f"x Chrome 启动失败 (调试端口 9222 未就绪, 进程{'仍在运行' if alive else '已退出'})")
+    if os.name != "nt":
+        try:
+            clog = os.path.join(os.environ.get("PIPE_DATA_DIR", "/data"),
+                                "logs", "chrome.log")
+            with open(clog, "rb") as f:
+                f.seek(0, 2)
+                size = f.tell()
+                f.seek(max(0, size - 1500))
+                tail = f.read().decode("utf-8", "replace").strip()
+            if tail:
+                log("chrome.log 尾部 >>>\n" + tail)
+            else:
+                log("chrome.log 为空(Chrome 没有输出, 可能是启动即崩溃)")
+        except Exception as e:
+            log(f"读取 chrome.log 失败: {e}")
+    return False
+
+
+def count_sel(page, selector):
+    try:
+        return page.evaluate("(s) => document.querySelectorAll(s).length", selector)
+    except Exception:
+        return 0
+
+
+def find_page(ctx, key, url=None, wait_selector=None, timeout=30):
+    """复用已开标签页(优先, 保留筛选状态); 没有则新开并等待渲染"""
+    for pg in ctx.pages:
+        if key in pg.url:
+            try:
+                pg.bring_to_front()
+            except Exception:
+                pass
+            return pg
+    if not url:
+        return None
+    pg = ctx.new_page()
+    try:
+        pg.goto(url, wait_until="domcontentloaded", timeout=60000)
+    except Exception as e:
+        log(f"! 打开页面超时/异常: {e}")
+    try:
+        pg.bring_to_front()
+    except Exception:
+        pass
+    if wait_selector:
+        end = time.time() + timeout
+        while time.time() < end:
+            if count_sel(pg, wait_selector) > 0:
+                log(f"页面已就绪: {key} ({count_sel(pg, wait_selector)} 张卡片)")
+                return pg
+            if "login" in pg.url:
+                log("! 页面跳到了登录页, 请扫码登录后重跑")
+                return pg
+            time.sleep(1)
+        log(f"! 等待页面渲染超时({timeout}s): {pg.url[:80]}")
+    else:
+        pg.wait_for_timeout(4000)
+    return pg
+
+
+# ---------- 选品清单(第1步 -> 第2步 的交接文件) ----------
+def save_last_selected(ids, extra=None):
+    data = {"time": time.strftime("%Y-%m-%d %H:%M:%S"), "ids": list(ids or [])}
+    if extra:
+        data.update(extra)
+    with open(LAST_SELECTED, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=1)
+    return LAST_SELECTED
+
+
+def read_last_selected():
+    if not os.path.exists(LAST_SELECTED):
+        return []
+    try:
+        with open(LAST_SELECTED, encoding="utf-8") as f:
+            d = json.load(f)
+        return [str(x) for x in (d.get("ids") or [])]
+    except Exception:
+        return []

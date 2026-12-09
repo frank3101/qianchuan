@@ -1,0 +1,40 @@
+# ============================================================
+# 新设备部署专用 compose
+# 特点：只拉取 GHCR 镜像运行，代码全部来自镜像，不挂载本地代码目录。
+# 账号模板 fx_templates/ 属私人资产，不在镜像也不在 GitHub，需从旧 NAS 复制。
+# 用法：把本文件复制到新设备项目目录并重命名为 docker-compose.yml，
+#      从旧 NAS 复制 4 项数据到 ./data/dymatrix/、
+#      复制 fx_templates 目录到项目根目录，
+#      最后执行 docker compose pull && docker compose up -d。
+# ============================================================
+name: qianchuan
+
+services:
+  qianchuan:
+    image: ghcr.io/frank3101/qianchuan:latest
+    container_name: qianchuan
+    restart: unless-stopped
+    shm_size: "1gb"                  # Chrome 多开必需
+    ports:
+      - "18081:8080"                 # Web 控制台
+      - "16080:6080"                 # noVNC 远程桌面（扫码登录用）
+    environment:
+      TZ: Asia/Shanghai
+      DYM_DATA_DIR: /data/dymatrix   # 与镜像内置 ENV 一致，账号配置/登录态/台账都在这里
+    volumes:
+      # ===== 从旧 NAS 复制过来的数据（整包挂到 /data）=====
+      - ./data:/data
+      # accounts.json / browser_profiles / ledger.db 位于 ./data/dymatrix/ 下，
+      # 由上面这一条挂载即可覆盖。
+
+      # last_publish.json 在代码里写死到 /app/dymatrix/，必须单独映射；
+      # 若要保留旧发布标题兜底记录，把文件放到 ./data/dymatrix/ 下即可。
+      - ./data/dymatrix/last_publish.json:/app/dymatrix/last_publish.json
+
+      # ===== 账号模板（私人，从旧 NAS 复制 fx_templates 目录）=====
+      # 内含 B01-B13.mp4 + templates.json，镜像和 GitHub 都不带，必须挂载
+      - ./fx_templates:/app/fx_templates
+
+      # ===== 素材目录（按新设备实际路径修改；不需要就删掉这一段）=====
+      # 之前已全量清空重新采集，新设备一般无需复制旧素材：
+      # - /vol2/1000/共享盘/抖音:/抖音

@@ -1,0 +1,2129 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>免投流工坊控制台</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" type="image/jpeg" href="/logo.jpg">
+<style>
+  :root { --bg:#f2f4f8; --card:#fff; --line:#e6e9f0; --tx:#2b2f3a; --sub:#8a90a0;
+          --blue:#2f6fed; --green:#18a058; --red:#e6455a; --orange:#e8890c; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--tx); display:flex;
+         font-family:"Microsoft YaHei","PingFang SC",system-ui,sans-serif; font-size:14px; }
+  /* ---------- 侧栏 ---------- */
+  .side { position:fixed; top:0; left:0; bottom:0; width:248px; background:#fff; border-right:1px solid var(--line);
+          overflow-y:auto; display:flex; flex-direction:column; z-index:10; }
+  .logo { padding:20px 18px 14px; display:flex; align-items:center; gap:12px;
+          border-bottom:1px solid var(--line); }
+  .logo img { width:54px; height:54px; border-radius:50%; flex:none;
+              box-shadow:0 2px 10px rgba(109,92,246,.28); }
+  .logo b { font-size:20px; display:block;
+            background:linear-gradient(135deg,#6d5cf6,#8b5cf6);
+            -webkit-background-clip:text; background-clip:text; color:transparent; }
+  .logo p { margin:3px 0 0; font-size:12.5px; color:var(--sub); }
+  .nav-item { padding:15px 16px; margin:3px 12px; border-radius:9px; cursor:pointer;
+              font-size:17px; font-weight:600; color:var(--tx); display:flex; align-items:center; gap:10px; }
+  .nav-item span { font-size:21px; line-height:1; width:26px; text-align:center; flex:none; }
+  .nav-item img.navimg { width:23px; height:23px; vertical-align:-3px; }
+  .nav-item:hover { background:#f6f4ff; }
+  .nav-item.active { background:#f2f0ff; color:#6d5cf6; font-weight:600;
+                     box-shadow:inset 0 0 0 1.5px #d8d0ff; }
+  .side .foot { margin-top:auto; padding:6px 0 10px; border-top:1px solid var(--line); }
+  /* ---------- 侧栏切换按钮 + 手机适配 ---------- */
+  #side-toggle { display:none; position:fixed; top:10px; left:10px; z-index:40;
+                 width:42px; height:42px; border-radius:10px; border:1px solid var(--line);
+                 background:#fff; font-size:20px; cursor:pointer; color:var(--tx);
+                 box-shadow:0 3px 12px rgba(40,50,80,.18); align-items:center; justify-content:center; }
+  #side-backdrop { display:none; position:fixed; inset:0; background:rgba(20,24,40,.45); z-index:9; }
+  /* ---------- 主区 ---------- */
+  .wrap { flex:1; min-width:0; padding:18px 22px 30px; margin-left:248px; }
+  .page { display:none; max-width:100%; margin:0 auto; }
+  .page.active { display:block; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px 18px; margin-bottom:16px; }
+  .page-head h2 { font-size:16px; margin:0 0 4px; display:flex; align-items:center; gap:8px; }
+  .page-head h2 .dot { width:9px; height:9px; }
+  .dot { width:8px; height:8px; border-radius:50%; background:#bbb; display:inline-block; }
+  .dot.on { background:var(--green); }
+  .page-head p.desc { margin:0; font-size:12.5px; color:var(--sub); line-height:1.7; }
+  .page-head p.desc b { color:#d46b08; }
+  .page-head p.desc i { color:var(--green); font-style:normal; }
+  label.top { display:block; margin:10px 0 4px; color:var(--sub); font-size:12px; }
+  /* 卡片内分区标题（虚线分隔） */
+  .sec { display:flex; align-items:baseline; gap:8px; flex-wrap:wrap;
+         font-size:12px; color:var(--sub); margin:18px 0 8px;
+         padding-top:14px; border-top:1px dashed var(--line); }
+  .sec:first-child, .sec.first { border-top:0; padding-top:0; margin-top:0; }
+  .sec b { color:var(--tx); font-size:13px; }
+  /* 子功能块 */
+  .subbox { border:1px dashed var(--line); border-radius:9px; padding:12px 14px 10px;
+            margin-top:14px; background:#fafbfd; }
+  .subbox .sec { margin-top:0; padding-top:0; border-top:0; }
+  /* 按钮行（等距、无参差边距） */
+  .btnrow { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; }
+  .btnrow .btn { margin:0; }
+  /* Excel 式分栏按钮组：表头 + 彩色小按钮自动换行 */
+  .opgrid { display:flex; flex-direction:column; gap:10px; margin-top:12px; }
+  .opcol { border:1px solid var(--line); border-radius:9px; overflow:hidden; background:#fff; }
+  .ophead { background:#eef2f9; text-align:center; font-weight:600; font-size:13px;
+            padding:7px 6px; border-bottom:1px solid var(--line); color:var(--tx); }
+  .opbody { padding:10px 12px; display:flex; flex-wrap:wrap; gap:8px; align-items:flex-start; }
+  .opcol .opbtn { display:inline-flex; align-items:center; gap:5px; border:0; border-radius:7px;
+                  padding:8px 14px; font-size:12.5px; cursor:pointer; color:#fff;
+                  font-family:inherit; line-height:1.2; }
+  .opcol .opbtn:hover { filter:brightness(1.08); }
+  .c-red    { background:var(--red); font-weight:600; font-size:13.5px; }
+  .c-blue   { background:var(--blue); }
+  .c-green  { background:var(--green); }
+  .c-orange { background:var(--orange); }
+  .c-gray   { background:#8a90a0; }
+  .c-stop   { background:#fff; color:var(--red); border:1px solid var(--red); }
+  /* 置顶登录条（环境检测） */
+  .loginbar { display:flex; align-items:center; gap:16px; flex-wrap:wrap;
+              border:1.5px solid #ffd591; background:linear-gradient(90deg,#fff8ef, #fffdf8);
+              border-radius:12px; padding:14px 18px; margin-bottom:14px; }
+  .loginbar .lb-txt b { font-size:14.5px; color:#8a4b00; }
+  .loginbar .lb-txt span { display:block; font-size:12px; color:var(--sub); margin-top:3px; }
+  .loginbar .btn { margin:0; }
+  .dirline { display:flex; align-items:center; gap:8px; font-size:13px; background:#fafbfd;
+             border:1px solid var(--line); border-radius:8px; padding:8px 12px; margin:8px 0; }
+  .dirline b { color:var(--tx); }
+  .dirline .ok { color:var(--green); font-size:12px; } .dirline .no2 { color:var(--red); font-size:12px; }
+  .dirline input { flex:1; border:0; background:transparent; font-size:13px; padding:2px 4px;
+                   color:var(--tx); outline:none; }
+  /* 表格 */
+  .tbl-wrap { border:1px solid var(--line); border-radius:10px; margin:10px 0 4px; overflow:hidden; }
+  /* 固定高度滚动区（表头吸附） */
+  .tbl-scroll { max-height:440px; overflow-y:auto; }
+  /* 账号管理：账号多了表格内部滚动，页面不被拉长（左下角设置始终可见） */
+  #dm-acc-scroll { max-height:calc(100vh - 560px); min-height:180px; }
+  .tbl-scroll.pool-scroll { max-height:calc(100vh - 330px); min-height:280px; }
+  .tbl-scroll table.pool thead th { position:sticky; top:0; z-index:2;
+      box-shadow:inset 0 -1px 0 var(--line); }
+  table.pool { width:100%; border-collapse:collapse; font-size:12.5px; }
+  table.pool th { background:#f7f8fb; color:var(--sub); font-weight:500; padding:8px 10px; text-align:left; }
+  table.pool td { border-top:1px solid var(--line); padding:7px 10px; }
+  table.pool tr:hover td { background:#fafcff; }
+  .tbl-empty { text-align:center; color:var(--sub); font-size:12.5px; padding:56px 0; }
+  .badge { display:inline-block; border-radius:4px; font-size:11px; padding:2px 7px; }
+  .badge.w { background:#fff4e6; color:#d46b08; }   /* 待下载 */
+  .badge.d { background:#e8f1ff; color:#2f6fed; }   /* 已下载 */
+  .badge.f { background:#e6f9ef; color:#18a058; }   /* 已出片/运行中 */
+  table.pool tr.sel td { background:#e8f1ff !important; }
+  .btn.r { background:var(--red); }
+  /* 选项胶囊行 */
+  .pillrow { display:flex; flex-wrap:wrap; gap:8px; margin:10px 0 2px; align-items:center; }
+  .pill { display:inline-flex; align-items:center; gap:6px; border:1px solid var(--line);
+          border-radius:7px; padding:6px 10px; font-size:12.5px; background:#fff; color:var(--tx); }
+  .pill input[type=checkbox] { width:auto; margin:0; }
+  .pill input[type=number], .pill input[type=text], .pill select {
+      width:72px; padding:3px 6px; border:1px solid var(--line); border-radius:5px;
+      font-size:12.5px; background:#fff; color:var(--tx); }
+  /* ===== 设计稿风格组件（2026-11-23 改版） ===== */
+  .h2top { display:flex; gap:14px; align-items:flex-start; }
+  .h2icon { width:44px; height:44px; border-radius:12px; flex:none;
+            background:linear-gradient(135deg,#6366f1,#8b5cf6);
+            display:flex; align-items:center; justify-content:center; font-size:22px; }
+  .vtag { font-size:11px; background:#eef0ff; color:#6366f1; border-radius:999px;
+          padding:2px 10px; vertical-align:2px; margin-left:6px; font-weight:600; }
+  .chips { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+  .chip { font-size:12px; color:#6366f1; background:#f2f3ff; border:1px solid #dfe2ff;
+          border-radius:999px; padding:3px 12px; }
+  .chip.off { color:var(--sub); background:#f4f5f7; border-color:var(--line); }
+  .chip.on  { color:#0f9d58; background:#eaf7ef; border-color:#bfe6cf; }
+  .stepper { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; margin-top:16px; }
+  .step { display:flex; gap:10px; align-items:center; border:1px solid var(--line);
+          border-radius:11px; padding:10px 14px; cursor:pointer; background:#fff; }
+  .step b { width:26px; height:26px; border-radius:50%; background:#eef0f5; color:var(--sub);
+            display:flex; align-items:center; justify-content:center; font-size:13px; flex:none; }
+  .step span { display:block; font-size:13.5px; font-weight:600; }
+  .step i { display:block; font-style:normal; font-size:11.5px; color:var(--sub); margin-top:2px; }
+  .step.cur { border-color:#8b5cf6; background:#f6f4ff; }
+  .step.cur b { background:#6d5cf6; color:#fff; }
+  .step.done b { background:#0f9d58; color:#fff; }
+  .h2foot { display:flex; align-items:center; margin-top:12px; font-size:12.5px; color:var(--sub); }
+  .h2foot b { color:#6d5cf6; margin:0 2px; }
+  .statgrid { display:grid; grid-template-columns:repeat(4,1fr); gap:10px; margin-top:12px; }
+  .stat { border:1px solid var(--line); border-radius:10px; padding:12px 14px; background:#fbfcfe;
+          min-width:0; }
+  .stat .k { font-size:12px; color:var(--sub); }
+  .stat .v { font-size:20px; font-weight:700; margin-top:6px; }
+  .stat .h { font-size:11.5px; color:var(--sub); margin-top:4px; }
+  .secrow { display:flex; align-items:center; gap:10px; }
+  .secrow b { font-size:14.5px; }
+  .secrow .r { margin-left:auto; display:flex; gap:8px; align-items:center;
+               font-size:12px; color:var(--sub); }
+  .steptag { background:linear-gradient(135deg,#6d5cf6,#8b5cf6); color:#fff; font-size:12px;
+             border-radius:999px; padding:3px 12px; flex:none; }
+  .login-card { background:linear-gradient(135deg,#f4f2ff,#fafaff); border-color:#ddd6fe; }
+  .runrow { border:1px dashed var(--line); border-radius:10px; padding:12px 14px;
+            margin-top:10px; background:#fbfcfe; }
+  .runrow .rl { display:flex; justify-content:space-between; gap:10px; font-size:13px;
+                font-weight:600; }
+  .runrow .rl span { font-weight:400; font-size:11.5px; color:var(--sub); }
+  .runrow .btns { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; align-items:center; }
+  .formgrid { display:grid; grid-template-columns:repeat(4,1fr); gap:12px; margin-top:14px; }
+  .field { border:1px solid var(--line); border-radius:11px; padding:12px 14px; background:#fff; }
+  .field.hl { background:#fff7e8; border-color:#f0c26a; }
+  .field .fk { font-size:12.5px; color:var(--sub); margin-bottom:8px; }
+  .field input, .field select { width:100%; font-size:13.5px; padding:7px 10px;
+    border:1px solid var(--line); border-radius:8px; font-family:inherit; box-sizing:border-box; }
+  .field.hl input { font-size:20px; font-weight:700; text-align:center; color:#b25e00; }
+  .field .fh { font-size:11.5px; color:var(--sub); margin-top:6px; }
+  .checkcards { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; margin-top:8px; }
+  .chkcard { display:flex; gap:8px; align-items:flex-start; border:1px solid var(--line);
+             border-radius:10px; padding:10px 12px; cursor:pointer; background:#fff; }
+  .chkcard b { font-size:12.5px; display:block; }
+  .chkcard i { font-style:normal; font-size:11px; color:var(--sub); display:block; margin-top:2px; }
+  .lockmsg { font-size:11.5px; color:var(--sub); }
+  .row-locked .btns .btn:not(.nosteplk) { opacity:.45; pointer-events:none; }
+  .statusbar { display:flex; align-items:center; gap:10px; border:1px solid var(--line);
+               border-radius:11px; background:#fff; padding:10px 16px; font-size:13px; }
+
+  .pill select { width:auto; }
+  .pill input.wide { width:150px; }
+  /* 账号下拉多选框 */
+  .accdd { position:relative; display:flex; align-items:center; }
+  .accdd-btn { display:flex; align-items:center; gap:8px; width:100%; border:1px solid var(--line);
+    border-radius:8px; background:#fff; padding:8px 12px; font-size:13px; cursor:pointer;
+    font-family:inherit; color:var(--tx); }
+  .accdd-btn:hover { border-color:var(--blue); }
+  .accdd-btn .lbl { color:var(--sub); white-space:nowrap; }
+  .accdd-btn b { flex:1; text-align:left; font-weight:600; overflow:hidden;
+    text-overflow:ellipsis; white-space:nowrap; }
+  .accdd-btn .arr { color:var(--sub); font-size:11px; }
+  .accdd-panel { display:none; position:absolute; top:calc(100% + 4px); left:0; right:0; z-index:60;
+    background:#fff; border:1px solid var(--line); border-radius:9px;
+    box-shadow:0 10px 28px rgba(20,30,60,.14); padding:10px 12px; }
+  .accdd.open .accdd-panel { display:block; }
+  .accdd-all { display:flex; align-items:center; gap:9px; font-weight:600; font-size:15px;
+    padding:2px 2px 8px; border-bottom:1px dashed var(--line); margin-bottom:6px; cursor:pointer; }
+  .accdd-list { display:flex; flex-direction:column; max-height:210px; overflow:auto; }
+  .accdd-list label { display:flex; align-items:center; gap:9px; font-size:15px;
+    padding:6px 4px; cursor:pointer; border-radius:5px; }
+  .accdd-list label:hover { background:#f5f8ff; }
+  /* 下拉面板勾选框加大，手机上好点（2026-11-24） */
+  .accdd-all input[type=checkbox], .accdd-list input[type=checkbox] {
+    width:18px; height:18px; accent-color:#4f6ef2; flex:none; cursor:pointer; }
+  /* 强调框（如「每轮采集」条数） */
+  .pill-hl { border:2px solid var(--orange); background:#fff7e8; font-size:13.5px; font-weight:600; }
+  .pill-hl input[type=number] { width:88px; font-size:15px; font-weight:700; padding:5px 8px;
+                                border:1.5px solid var(--orange); color:#b45d00; text-align:center; }
+  input[type=text], input[type=number], select {
+      padding:6px 9px; border:1px solid var(--line); border-radius:6px; font-size:13px;
+      background:#fff; color:var(--tx); }
+  /* 按钮 */
+  .btn { display:inline-block; border:0; border-radius:7px; padding:8px 16px; cursor:pointer;
+         color:#fff; font-size:13px; margin:6px 8px 0 0; }
+  .btn:disabled { opacity:.5; cursor:not-allowed; }
+  .btn.b { background:var(--blue); } .btn.g { background:var(--green); }
+  .btn.r2 { background:#fff; color:var(--red); border:1px solid var(--red); }
+  .btn.o { background:var(--orange); } .btn.gray { background:#8a90a0; }
+  .btn.hot { background:var(--red); font-size:14.5px; padding:11px 26px; font-weight:600; }
+  .btn.hot.wide { min-width:280px; letter-spacing:4px; padding:11px 40px; font-size:15px; }
+  .btn.big { font-size:14px; padding:10px 20px; }
+  .status { font-size:12px; color:var(--sub); margin-top:8px; }
+  .hintbox { font-size:11.5px; color:var(--sub); margin-top:8px; line-height:1.7; }
+  /* 日志 */
+  .logcard h3 { font-size:13.5px; margin:0 0 8px; color:var(--sub); font-weight:500; }
+  .tabs { display:flex; gap:6px; margin-bottom:8px; flex-wrap:wrap; }
+  .tab { padding:4px 12px; border-radius:6px; border:1px solid var(--line); cursor:pointer;
+         background:#fff; font-size:12px; color:var(--sub); }
+  .tab.active { background:var(--blue); color:#fff; border-color:var(--blue); }
+  pre.log { background:#1e2230; color:#cfd6e4; border-radius:8px; padding:12px; height:220px;
+            overflow:auto; font-size:12px; line-height:1.5; white-space:pre-wrap; margin:0; }
+  /* 采集与剪辑页：紧凑布局，整页一屏显示 */
+  #page-collect .card { padding:10px 14px; margin-bottom:10px; }
+  #page-collect .h2icon { width:36px; height:36px; font-size:18px; border-radius:10px; }
+  #page-collect .desc { font-size:12px; line-height:1.5; }
+  #page-collect .chips { gap:6px; }
+  #page-collect .chip { padding:2px 10px; font-size:11.5px; }
+  #page-collect .stepper { margin-top:8px; gap:8px; }
+  #page-collect .step { padding:6px 10px; border-radius:9px; gap:8px; }
+  #page-collect .step b { width:22px; height:22px; font-size:12px; }
+  #page-collect .step span { font-size:12.5px; }
+  #page-collect .step i { font-size:11px; margin-top:0; }
+  #page-collect .h2foot { margin-top:6px; font-size:12px; }
+  #page-collect .secrow b { font-size:13.5px; }
+  #page-collect .formgrid { margin-top:8px; gap:10px; }
+  #page-collect .field { padding:8px 10px; border-radius:9px; }
+  #page-collect .field .fk { margin-bottom:4px; font-size:12px; }
+  #page-collect .field input, #page-collect .field select { padding:4px 8px; font-size:13px; }
+  #page-collect .field.hl input { font-size:16px; }
+  #page-collect .field .fh { margin-top:2px; font-size:11px; }
+  #page-collect .chkcard { padding:6px 10px; }
+  #page-collect .runrow { padding:7px 12px; margin-top:8px; border-radius:9px; }
+  #page-collect .runrow .btns { margin-top:6px; gap:6px; }
+  #page-collect .btn { padding:6px 12px; font-size:12.5px; margin:0; }
+  #page-collect .btn.hot { font-size:14px; padding:7px 26px; }
+  #page-collect .btn.hot.wide { min-width:240px; letter-spacing:3px; padding:7px 30px; font-size:14px; }
+  #page-collect .btn.big { font-size:13px; padding:7px 14px; }
+  #page-collect pre.log { height:130px; padding:8px 10px; font-size:11.5px; }
+  #page-collect .status { margin-top:4px; }
+  /* 发布与投放页：紧凑布局，整页一屏显示 */
+  #page-publish .card { padding:10px 14px; margin-bottom:10px; }
+  #page-publish .h2icon { width:36px; height:36px; font-size:18px; border-radius:10px; }
+  #page-publish .desc { font-size:12px; line-height:1.5; }
+  #page-publish .chips { gap:6px; }
+  #page-publish .chip { padding:2px 10px; font-size:11.5px; }
+  #page-publish .stepper { margin-top:8px; gap:8px; }
+  #page-publish .step { padding:6px 10px; border-radius:9px; gap:8px; }
+  #page-publish .step b { width:22px; height:22px; font-size:12px; }
+  #page-publish .step span { font-size:12.5px; }
+  #page-publish .step i { font-size:11px; margin-top:0; }
+  #page-publish .h2foot { margin-top:6px; font-size:12px; }
+  #page-publish .secrow b { font-size:13.5px; }
+  #page-publish .pillrow { margin-top:8px; }
+  #page-publish .chkcard { padding:6px 10px; }
+  #page-publish .runrow { padding:7px 12px; margin-top:8px; border-radius:9px; }
+  #page-publish .runrow .btns { margin-top:6px; gap:6px; }
+  #page-publish .btn { padding:6px 12px; font-size:12.5px; margin:0; }
+  #page-publish .btn.hot.wide { min-width:280px; letter-spacing:3px; padding:7px 30px; font-size:14px; }
+  #page-publish .btn.big { font-size:13px; padding:7px 14px; }
+  #page-publish pre.log { height:130px; padding:8px 10px; font-size:11.5px; }
+  #page-publish .status { margin-top:4px; }
+  #page-publish .btnrow { margin-top:6px; }
+  #page-publish details { margin-top:6px; }
+  /* 弹窗 */
+  .toast { position:fixed; bottom:24px; left:50%; transform:translateX(-50%);
+           background:#333c; color:#fff; padding:9px 20px; border-radius:8px; display:none; z-index:99; }
+  #pathpick { display:none; position:fixed; inset:0; background:#0008; z-index:50; }
+  #pathpick > div { background:#fff; max-width:520px; margin:8% auto; padding:16px; border-radius:12px; }
+  #qcdetail { display:none; position:fixed; inset:0; background:#0008; z-index:50; }
+  #qcdetail > div, #mpdlg > div { background:#fff; max-width:760px; margin:6% auto; padding:18px 20px; border-radius:12px; max-height:82vh; overflow-y:auto; }
+  #qcdetail details { border:1px solid var(--line); border-radius:8px; margin:8px 0; }
+  #qcdetail summary { cursor:pointer; padding:9px 12px; font-size:13.5px; list-style:none; display:flex; align-items:center; gap:8px; }
+  #qcdetail summary::before { content:'▸'; color:var(--sub); transition:.15s; }
+  #qcdetail details[open] summary::before { content:'▾'; }
+  #qcdetail summary:hover { background:var(--bg,#f6f7fb); border-radius:8px; }
+  #qcdetail .qcd-item { padding:5px 12px 5px 26px; font-size:12.5px; border-top:1px dashed var(--line); color:var(--fg,#333); }
+  #qcdetail .qcd-item .pid { color:var(--sub); font-family:monospace; }
+  #qcdetail .qcd-empty { padding:26px 0; text-align:center; color:var(--sub); font-size:14px; }
+  /* ---------- 手机窄屏适配（放样式末尾确保覆盖桌面规则） ---------- */
+  @media (max-width: 900px) {
+    body { font-size:13.5px; }
+    .side { transform:translateX(-100%); transition:transform .22s ease; }
+    .side.open { transform:none; }
+    #side-toggle { display:flex; }
+    #side-backdrop.show { display:block; }
+    .wrap { margin-left:0; padding:12px 12px 24px; }
+    .formgrid { grid-template-columns:1fr 1fr; }
+    .checkcards { grid-template-columns:1fr; }
+    .runrow { flex-direction:column; align-items:stretch; }
+    .runrow .btns { flex-wrap:wrap; }
+    .pillrow { flex-wrap:wrap; }
+    .dirline { flex-wrap:wrap; }
+    .h2icon { width:36px; height:36px; font-size:18px; }
+    .logo b { font-size:17px; }
+    .nav-item { font-size:15px; padding:12px 14px; }
+  }
+  @media (max-width: 560px) {
+    .formgrid { grid-template-columns:1fr; }
+    .card { padding:12px; }
+  }
+</style>
+</head>
+<body>
+<button id="side-toggle" onclick="sideToggle()" title="显示/隐藏菜单">☰</button>
+<div id="side-backdrop" onclick="sideClose()"></div>
+
+<!-- ============ 左侧导航 ============ -->
+<div class="side">
+  <div class="logo"><img src="/logo.jpg" alt="logo"><div><b>免投流工坊</b><p>选品 · 特效 · 发布投放</p></div></div>
+  <div class="nav-item" data-p="accounts" onclick="showPage('accounts')"><span>👥</span>账号管理</div>
+  <div class="nav-item active" data-p="collect" onclick="showPage('collect')"><span>✂️</span>源素材获取</div>
+  <div class="nav-item" data-p="publish" onclick="showPage('publish')"><span>📤</span>千川添素材</div>
+  <div class="nav-item" data-p="pool" onclick="showPage('pool')"><span>📦</span>商品池</div>
+  <div class="nav-item" data-p="vnc" onclick="showPage('vnc')"><span><img src="/icon-monitor.png" class="navimg" alt=""></span>浏览器画面</div>
+  <div class="foot">
+    <div class="nav-item" data-p="wecom" onclick="showPage('wecom')"><span>💬</span>企微互通</div>
+    <div class="nav-item" data-p="settings" onclick="showPage('settings')"><span>🛠</span>设置</div>
+  </div>
+</div>
+
+<!-- ============ 主区 ============ -->
+<div class="wrap">
+
+  <!-- ===== ① 采集与剪辑 ===== -->
+  <div class="page active" id="page-collect">
+    <!-- 页头 -->
+    <div class="card">
+      <div class="h2top">
+        <div class="h2icon">✂️</div>
+        <div style="flex:1;min-width:0">
+          <h2 style="margin:0;display:flex;align-items:center;gap:12px"><span class="dot" id="dot-xp"></span>源素材获取
+            <span id="ov-state" style="font-size:15px;font-weight:700;color:#6d5cf6;background:#f2f0ff;border:1.5px solid #d8d0ff;border-radius:999px;padding:6px 18px;">空闲</span></h2>
+        </div>
+      </div>
+    </div>
+
+    <!-- 第一步：环境检测 -->
+    <div class="card login-card" id="card-login">
+      <div class="secrow">
+        <span class="steptag">第一步</span><b>环境检测 · 扫码登录</b>
+        <span class="r"><button class="btn b big" style="margin:0" onclick="login('main')">📵 环境检测 / 扫码登录</button></span>
+      </div>
+      <div class="chips" style="margin-top:6px">
+        站点登录状态：
+        <span class="chip off" id="site-buyin">巨量百应 · 未登录</span>
+        <span class="chip off" id="site-compass">罗盘 · 未登录</span>
+        <span class="chip off" id="site-chanxuan">蝉选 · 未登录</span>
+        <span style="margin-left:auto;font-size:12px;color:var(--sub)">已完成 <b id="site-ok" style="color:#6d5cf6">0 / 3</b></span>
+      </div>
+    </div>
+
+    <!-- 第二步：采集设置 -->
+    <div class="card" id="card-settings">
+      <div class="secrow"><span class="steptag">第二步</span><b>采集设置</b>
+        <span class="r">筛选条件与下载选项，设置好后再执行</span></div>
+      <div class="formgrid">
+        <div class="field hl"><div class="fk">每轮采集数量</div>
+          <input type="number" id="xp-limit" value="0" min="0" oninput="syncParamView()"></div>
+        <div class="field"><div class="fk">月销≥</div>
+          <select id="xp-sale" onchange="syncParamView()">
+            <option value="0">500以下</option>
+            <option value="500">≥500</option>
+            <option value="1000">≥1000</option>
+            <option value="5000">≥5000</option>
+            <option value="10000" selected>≥1w</option>
+            <option value="50000">≥5w</option>
+            <option value="100000">≥10w</option>
+            <option value="500000">≥50w</option>
+          </select></div>
+        <div class="field"><div class="fk">佣金≥ (%)</div>
+          <input type="number" id="xp-comm" value="30" oninput="syncParamView()"></div>
+        <div class="field"><div class="fk">下载源</div>
+          <select id="xp-source" onchange="syncParamView()">
+            <option value="auto">自动(罗盘优先)</option>
+            <option value="compass">仅罗盘</option>
+            <option value="chanxuan">仅蝉选</option>
+          </select></div>
+      </div>
+    </div>
+
+    <!-- 第三步：执行 -->
+    <div class="card" id="card-run">
+      <div class="secrow"><span class="steptag">第三步</span><b>执行 ▶</b>
+        <span class="r" id="run-lock">未登录 · 执行按钮已锁定</span></div>
+      <p class="desc" style="margin-top:2px">设置好了就按需点下面的按钮</p>
+      <div class="runrow" id="row-exec">
+        <div class="rl">执行 <span>登录完成后可一键跑通采集与剪辑全流程</span></div>
+        <div class="btns">
+          <button class="btn hot" onclick="xpRun('all')" title="选品 + 下载 + 剪辑">🔥 一键获取素材</button>
+          <button class="btn b" onclick="xpRun('cart-process')" title="表+池里都有的移出选品车；没入库/没素材的下载素材并写入选品表">🛒 处理选品车</button>
+          <button class="btn r2" onclick="stopTask('xuanpin')">■ 停止</button>
+          <span class="lockmsg" id="exec-hint" style="display:none">灰色按钮需先完成扫码登录</span>
+        </div>
+      </div>
+      <div class="runrow" id="row-fix">
+        <div class="rl">补录 <span>手工补选品记录与商品图片</span></div>
+        <div class="btns">
+          <button class="btn gray" onclick="xpRun('cart-sync')" title="手动选品补录到选品表">手动选品录表</button>
+          <button class="btn gray" onclick="xpRun('fix-cover')" title="商品图片补下载">获取商品图片</button>
+        </div>
+      </div>
+      <div class="runrow" id="row-copy">
+        <div class="rl">文案生成 <span>按商品批量生成标题与卖点文案</span></div>
+        <div class="btns">
+          <button class="btn g" onclick="genCopy(false)" title="缺的补上">📝 生成文案</button>
+          <button class="btn o" onclick="genCopy(true)">📝 全部重新生成</button>
+          <button class="btn gray" onclick="listCopies()">查看文案库</button>
+        </div>
+      </div>
+      <div class="status" id="xp-status"></div>
+    </div>
+
+    <!-- 运行日志 -->
+    <div class="card logcard" id="card-log">
+      <div class="secrow"><b>运行日志</b><span class="r"><span id="log-lines" style="font-size:12px;color:var(--sub)"></span></span></div>
+      <div class="tabs" id="tabs-collect"></div>
+      <pre class="log" id="log-collect">（暂无日志）</pre>
+    </div>
+  </div>
+
+  <!-- ===== 商品池（独立页） ===== -->
+  <div class="page" id="page-pool">
+    <div class="card">
+      <div class="h2top">
+        <div class="h2icon">📦</div>
+        <div style="flex:1;min-width:0">
+          <h2 style="margin:0;display:flex;align-items:center;gap:12px">商品池
+            <span id="ov-pool" style="font-size:15px;font-weight:700;color:#6d5cf6;background:#f2f0ff;border:1.5px solid #d8d0ff;border-radius:999px;padding:6px 18px;">加载中…</span></h2>
+          <p class="desc" style="margin-top:6px">选品表 + 已下载素材合并展示，状态实时刷新；「已发布账号」来自发布台账，记录每个商品被哪些账号发过。</p>
+          <div class="chips">
+            <span class="chip">选品表</span><span class="chip">下载素材</span><span class="chip">素材段</span><span class="chip">已发布账号</span><span class="chip">发布台账</span>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="dirline">输出目录：
+        <b id="pool-root-text">-</b>
+        <span id="pool-root-mark"></span>
+        <span style="flex:1"></span>
+        <input id="pool-filter" placeholder="筛选：商品ID" oninput="poolFilterInput()"
+               style="width:180px;padding:7px 12px;border:1.5px solid var(--line);border-radius:8px;font-size:13px;outline:none">
+        <button class="btn b" style="margin:0;padding:8px 18px;font-size:13px;font-weight:700;box-shadow:0 3px 10px rgba(124,58,237,.25)" onclick="genTplSegments()" title="给商品预生成素材段（每商品3个，幂等；发布时与各账号模板拼接）">🎬 生成素材段</button>
+        <button class="btn b" style="margin:0;padding:8px 18px;font-size:13px;font-weight:700;box-shadow:0 3px 10px rgba(59,110,241,.22)" onclick="poolFillTitles()">📝 补充标题</button>
+        <button class="btn o" style="margin:0;padding:8px 18px;font-size:13px;font-weight:700;box-shadow:0 3px 10px rgba(214,96,8,.25)" onclick="poolCleanup()">🧹 清理空壳文件夹</button>
+        <button class="btn" id="pool-del-btn" style="margin:0;padding:8px 18px;font-size:13px;font-weight:700;display:none;background:#e6455a;color:#fff;border-color:#e6455a;box-shadow:0 3px 10px rgba(230,69,90,.3)" onclick="poolDeleteSelected()">🗑 删除选中</button>
+        <button class="btn gray" style="margin:0;padding:4px 12px;font-size:12px" onclick="showPage('settings')">去设置修改</button>
+      </div>
+      <div class="tbl-wrap tbl-scroll pool-scroll">
+        <table class="pool"><thead><tr>
+          <th style="width:36px"><input type="checkbox" id="pool-selall" onchange="poolSelAll(this)" title="全选/取消"></th>
+          <th style="width:64px">序号</th><th style="width:86px">状态</th>
+          <th style="width:180px">商品ID</th><th>商品标题</th>
+          <th style="width:70px;cursor:pointer;user-select:none;white-space:nowrap" onclick="poolSortToggle()" title="点击按素材数排序">素材数 <span id="pool-sort-mark"></span></th><th style="width:96px">素材</th>
+          <th style="width:170px">已发布账号</th><th style="width:96px">发布</th></tr></thead>
+          <tbody id="pool-tbody"></tbody></table>
+        <div class="tbl-empty" id="pool-empty">（空）点「采集与剪辑」页的一键执行自动选品；或在「设置」里导入选品表</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===== 浏览器画面（内嵌 noVNC） ===== -->
+  <div class="page" id="page-vnc">
+    <div class="card">
+      <div class="h2top">
+        <div class="h2icon"><img src="/icon-monitor.png" style="width:26px;height:26px;vertical-align:-5px" alt=""></div>
+        <div style="flex:1;min-width:0">
+          <h2 style="margin:0;display:flex;align-items:center;gap:12px">浏览器画面
+            <span id="ov-vnc" style="font-size:15px;font-weight:700;color:#6d5cf6;background:#f2f0ff;border:1.5px solid #d8d0ff;border-radius:999px;padding:6px 18px;">未连接</span></h2>
+          <p class="desc" style="margin-top:6px">容器桌面实时画面：Chrome 扫码登录、任务运行过程都在这里看，可直接用鼠标键盘操作；画面太小时点右上「独立窗口」弹出新窗口。</p>
+          <div class="chips">
+            <span class="chip">实时画面</span><span class="chip">扫码登录</span><span class="chip">可鼠标操作</span>
+          </div>
+        </div>
+        <button class="btn gray" style="margin:0;flex:none" onclick="openVNC()">独立窗口</button>
+      </div>
+    </div>
+    <div class="card" style="padding:10px">
+      <iframe id="vnc-frame" style="width:100%;height:calc(100vh - 240px);border:0;border-radius:10px;background:#111;display:block"
+              allow="fullscreen; clipboard-read; clipboard-write" sandbox="allow-same-origin allow-scripts allow-forms"></iframe>
+    </div>
+  </div>
+
+  <!-- ===== ② 发布与投放 ===== -->
+  <div class="page" id="page-publish">
+    <!-- 页头 -->
+    <div class="card">
+      <div class="h2top">
+        <div class="h2icon">📤</div>
+        <div style="flex:1;min-width:0">
+          <h2 style="margin:0;display:flex;align-items:center;gap:12px"><span class="dot" id="dot-dm"></span>千川添素材
+            <span id="ov-dm" style="font-size:15px;font-weight:700;color:#6d5cf6;background:#f2f0ff;border:1.5px solid #d8d0ff;border-radius:999px;padding:6px 18px;">空闲</span></h2>
+        </div>
+      </div>
+    </div>
+
+    <!-- 第一步：执行对象 -->
+    <div class="card login-card" id="card-dm-obj">
+      <div class="secrow"><span class="steptag">第一步</span><b>选择账号与方式</b>
+        <span class="r">账号来自「账号管理」，可在下拉框里多选</span></div>
+      <div class="pillrow" style="margin-top:8px">
+        <div class="accdd" id="dm-accdd" style="flex:1;min-width:300px">
+          <button type="button" class="accdd-btn" onclick="event.stopPropagation();accDdToggle('dm')">
+            <span class="lbl">发布账号</span>
+            <b id="dm-accdd-label">全部账号</b>
+            <span class="arr">▼</span>
+          </button>
+          <div class="accdd-panel">
+            <label class="accdd-all"><input type="checkbox" id="dm-acc-all" checked
+              onchange="accAllToggle('dm-acc-box','dm-acc-all')"> 全选 / 取消全选</label>
+            <div id="dm-acc-box" class="accdd-list">
+              <span style="color:var(--sub);font-size:12px">（加载中…）</span></div>
+          </div>
+          <input type="hidden" id="dm-account" value="all">
+        </div>
+      </div>
+    </div>
+
+    <!-- 第二步：执行发布 -->
+    <div class="card" id="card-dm-run">
+      <div class="secrow"><span class="steptag">第二步</span><b>执行发布 ▶</b>
+        <span class="r">发布中断时用补救按钮按需恢复</span></div>
+      <div class="runrow">
+        <div class="rl">执行 <span>完整流程：发布 → 千川 → 暂停 → 隐藏</span></div>
+        <div class="btns">
+          <button class="btn hot wide" onclick="dmRun('publish')">🔥 一键发布</button>
+          <button class="btn r2" onclick="dmStop()">■ 停止</button>
+        </div>
+      </div>
+      <div class="runrow">
+        <div class="rl">发布中断补救 <span>已发布未投流用「补建千川」，只差隐藏的用「隐藏作品」</span></div>
+        <div class="btns">
+          <button class="btn b" onclick="dmCmd('qc-fix')">补建千川</button>
+          <button class="btn gray" style="padding:4px 12px;font-size:12px" onclick="dmQcDetail()">📋 补建明细</button>
+          <button class="btn o" onclick="dmCmd('hide')">隐藏作品(补设私密)</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 爆款多号分发 -->
+    <div class="card" id="card-dm-forced">
+      <div class="secrow"><b>🔥🔥 爆款多号分发</b></div>
+      <div class="runrow">
+        <div class="rl">指定商品全员发布</div>
+        <div class="btns">
+          <input type="text" id="dm-forced-pid" placeholder="商品ID，如 3430753562538411077,3441128910748784554"
+                 style="flex:1;min-width:260px;padding:6px 10px;border:1px solid var(--line);border-radius:8px;font-family:inherit;font-size:13px">
+          <button class="btn o big" style="margin:0" onclick="dmRunForced()">🔥 指定商品全员发布</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 今日统计与配额 -->
+    <div class="card">
+      <div class="secrow"><b>今日统计与配额</b>
+        <span class="r">
+        <button class="btn gray" style="margin:0;padding:4px 12px;font-size:12px" onclick="loadToday(true)">🔄 刷新统计</button></span></div>
+      <div class="tbl-wrap" style="max-height:calc(100vh - 430px);min-height:220px;overflow-y:auto">
+        <table class="pool"><thead><tr>
+          <th style="width:90px">账号</th><th style="width:70px">已发</th><th style="width:70px">计划</th>
+          <th style="width:70px">已有</th>
+          <th style="width:70px">素材</th><th style="width:70px">隐藏</th>
+          <th style="width:110px">手动</th>
+          <th style="width:70px">上限</th><th style="width:70px">剩余</th>
+          </tr></thead>
+          <tbody id="td-tbody"></tbody></table>
+        <div class="tbl-empty" id="td-empty" style="padding:22px 0">（今天还没有账号发过作品/建过计划）</div>
+      </div>
+      <details style="margin-top:6px">
+        <summary style="cursor:pointer;font-size:13px;color:var(--sub)">今日明细（逐条动作日志）</summary>
+        <div class="pillrow" style="margin:8px 0 2px">
+          <span class="pill">账号 <select id="td-f-acc" onchange="renderTdDetails()" style="width:auto;min-width:90px"></select></span>
+          <span class="pill">动作 <select id="td-f-step" onchange="renderTdDetails()" style="width:auto;min-width:90px"></select></span>
+          <span class="pill">结果 <select id="td-f-ok" onchange="renderTdDetails()" style="width:auto">
+            <option value="">全部</option><option value="ok">✅ 成功</option><option value="fail">❌ 失败</option></select></span>
+          <span id="td-f-count" style="font-size:12px;color:var(--sub)"></span>
+        </div>
+        <div class="tbl-wrap tbl-scroll" style="max-height:150px;margin-top:8px">
+          <table class="pool"><thead><tr>
+            <th style="width:80px">时间</th><th style="width:100px">账号</th>
+            <th style="width:130px">动作</th><th style="width:70px">结果</th><th>详情</th></tr></thead>
+            <tbody id="td-details"></tbody></table>
+        </div>
+      </details>
+    </div>
+
+    <!-- 运行日志 -->
+    <div class="card logcard" id="card-dm-log">
+      <div class="secrow"><b>运行日志</b><span class="r"><span id="log-lines-dm" style="font-size:12px;color:var(--sub)"></span></span></div>
+      <div class="tabs" id="tabs-publish"></div>
+      <pre class="log" id="log-publish">（暂无日志）</pre>
+    </div>
+  </div>
+
+  <!-- ===== 账号管理 ===== -->
+  <div class="page" id="page-accounts">
+    <div class="card page-head">
+      <h2>账号管理</h2>
+      <p class="desc">发布/千川账号（抖音+千川）与罗盘下载账号都在这里维护；扫码都在 <b>「浏览器画面」</b>里完成，登录一次长期有效。</p>
+    </div>
+    <div class="card">
+      <label class="top">发布账号（抖音 + 千川）—— 每个账号一个独立 Chrome 环境（Cookie 完全隔离，登录态互不冲突）</label>
+      <p class="desc"><b>点行选中</b>账号 → 用上方按钮操作；「打开浏览器」后切到 <b>「浏览器画面」</b>扫码抖音，同一浏览器里再开 qianchuan.jinritemai.com 登千川，登录一次长期有效。</p>
+      <div class="pillrow">
+        <button class="btn b" onclick="dmAdd()">＋ 新增账号</button>
+        <button class="btn gray" onclick="dmSel('open')">打开浏览器</button>
+        <button class="btn gray" onclick="dmSel('check')">检测登录</button>
+        <button class="btn gray" onclick="dmSel('close')">关闭浏览器</button>
+        <button class="btn gray" onclick="dmSel('edit')">编辑</button>
+        <button class="btn r" onclick="dmSel('delete')">删除</button>
+        <button class="btn gray" onclick="dmCmd('init')">同步台账</button>
+      </div>
+      <div class="pillrow">
+        <span id="dm-daily-check" style="font-size:12.5px;color:var(--sub)">每日检测：未运行（每天 00:00 自动检测抖音/千川登录态）</span>
+        <span style="flex:1"></span>
+        <button class="btn gray" style="margin:0" onclick="dmLoginDaily()">🕐 立即全量检测</button>
+      </div>
+      <div class="tbl-wrap tbl-scroll" id="dm-acc-scroll">
+        <table class="pool"><thead><tr>
+          <th style="width:90px">账号名称</th><th>备注</th><th style="width:96px">实名人</th><th style="width:76px">粉丝数</th><th style="width:90px">浏览器</th>
+          <th style="width:110px">逐条发布</th><th style="width:110px">健康分</th><th style="width:76px">封禁</th>
+          <th style="width:80px">抖音</th><th style="width:80px">千川</th></tr></thead>
+          <tbody id="dm-tbody"></tbody></table>
+        <div class="tbl-empty" id="dm-empty" style="padding:26px 0">（还没有账号，点「＋ 新增账号」创建第一个）</div>
+      </div>
+    </div>
+    <div class="card">
+      <label class="top">罗盘下载账号（多账号切换，每号 200 条/日）</label>
+      <div class="pillrow">
+        <span class="pill">账号名 <input type="text" id="cx-name" placeholder="如 罗盘2" class="wide"></span>
+        <button class="btn b" onclick="cxAdd()">添加</button>
+        <button class="btn o" onclick="cxLogin()">打开浏览器登录</button>
+        <button class="btn gray" style="margin:0" onclick="cxDel()">🗑 删除</button>
+        <span id="cx-sel-hint" style="font-size:12.5px;color:var(--sub);align-self:center">未选中账号（点下面表格行选择）</span>
+      </div>
+      <div class="tbl-wrap tbl-scroll" style="max-height:190px">
+        <table class="pool"><thead><tr>
+          <th>账号</th><th>端口</th><th>浏览器</th><th>已登录</th><th>今日剩余配额</th></tr></thead>
+          <tbody id="cx-tbody"></tbody></table>
+        <div class="tbl-empty" id="cx-empty" style="padding:26px 0">（无罗盘备用账号，单账号模式走「三站点扫码」即可）</div>
+      </div>
+    </div>
+    <div class="card logcard">
+      <h3>运行日志</h3>
+      <div class="tabs" id="tabs-accounts"></div>
+      <pre class="log" id="log-accounts">（暂无日志）</pre>
+    </div>
+  </div>
+
+  <!-- ===== 设置 ===== -->
+  <div class="page" id="page-settings">
+    <div class="card page-head">
+      <h2>设置</h2>
+      <p class="desc">路径可指向 NAS 上任意挂载进容器的文件夹（点「浏览」逐层选）；保存后同时同步到采集与发布两个模块，配置存 /data 重启不丢。</p>
+    </div>
+    <div class="card">
+      <label class="top">选品表（.xlsx，选品结果写入/读取处）</label>
+      <div class="dirline"><input id="st-xlsx">
+        <button class="btn gray" style="margin:0;padding:4px 12px;font-size:12px" onclick="pickPath('st-xlsx',true)">浏览</button></div>
+      <label class="top">素材输出目录（主图/视频/素材段）</label>
+      <div class="dirline"><input id="st-out">
+        <button class="btn gray" style="margin:0;padding:4px 12px;font-size:12px" onclick="pickPath('st-out')">浏览</button></div>
+      <label class="top">音乐库目录（模板特效素材段配乐，随机抽取）</label>
+      <div class="dirline"><input id="st-music">
+        <button class="btn gray" style="margin:0;padding:4px 12px;font-size:12px" onclick="pickPath('st-music')">浏览</button></div>
+      <label class="top">账号开头模板目录（每号一个 mp4 + templates.json）</label>
+      <div class="dirline"><input id="st-tpl">
+        <button class="btn gray" style="margin:0;padding:4px 12px;font-size:12px" onclick="pickPath('st-tpl')">浏览</button></div>
+      <label class="top">🔑 视频解析卡密（keeey 原画解析，换卡后在这里改；留空＝沿用已存卡密）</label>
+      <div class="dirline"><input id="st-apikey" type="password" autocomplete="new-password" placeholder="留空则不修改当前卡密">
+        <button class="btn gray" style="margin:0;padding:4px 12px;font-size:12px" onclick="toggleKey()">显示</button></div>
+      <div class="desc" id="st-apikey-hint" style="margin:2px 0 0"></div>
+      <label class="top" style="margin-top:10px">🧹 采集完成后自动清理（空壳 + 原始视频≤3条的商品移入回收站，避免发布分配到素材太少的商品）</label>
+      <div class="pillrow" style="margin-top:4px">
+        <span class="pill"><input type="checkbox" id="st-autoclean" onchange="updateCleanHint()" style="vertical-align:middle"> 开启自动清理</span>
+        <span class="pill" style="margin-left:6px">原始视频≤ <input type="number" id="st-shell-max" min="0" max="99" value="3" oninput="updateCleanHint()" style="width:48px;padding:2px 4px"> 条也清理</span>
+        <span class="desc" id="st-autoclean-hint" style="margin-left:8px"></span>
+      </div>
+      <label class="top" style="margin-top:10px">⏸️ 发布后暂停千川计划（不勾选＝发完计划不暂停，让计划正常投放；勾选＝发完立即暂停）</label>
+      <div class="pillrow" style="margin-top:4px">
+        <span class="pill"><input type="checkbox" id="st-pause-plan" style="vertical-align:middle"> 发布后暂停计划</span>
+        <span class="desc" id="st-pause-plan-hint" style="margin-left:8px"></span>
+      </div>
+      <label class="top" style="margin-top:12px">🚫 违规词管理（一行一个词，自动去空格/符号/繁简匹配；保存后下次采集生效）</label>
+      <div class="desc" id="w-live-dir" style="margin:2px 0 6px"></div>
+      <div style="display:flex; gap:10px; flex-wrap:wrap">
+        <div style="flex:1 1 320px; min-width:280px">
+          <div class="desc" style="margin-bottom:3px">视频文案/作者名违规词（采集下载阶段）</div>
+          <textarea id="w-download" rows="9" style="width:100%;box-sizing:border-box;font-family:monospace;font-size:12px" placeholder="一行一个词"></textarea>
+          <div class="desc" id="w-download-count" style="margin-top:2px"></div>
+        </div>
+        <div style="flex:1 1 320px; min-width:280px">
+          <div class="desc" style="margin-bottom:3px">商品标题违规词（选品阶段）</div>
+          <textarea id="w-selection" rows="9" style="width:100%;box-sizing:border-box;font-family:monospace;font-size:12px" placeholder="一行一个词"></textarea>
+          <div class="desc" id="w-selection-count" style="margin-top:2px"></div>
+        </div>
+      </div>
+      <div class="pillrow" style="margin-top:6px">
+        <button class="btn g" onclick="saveWords()">💾 保存违规词</button>
+        <button class="btn gray" onclick="loadWords()" style="margin-left:6px">重新载入</button>
+      </div>
+      <div class="pillrow">
+        <button class="btn b big" onclick="saveSettings()">保存设置</button>
+        <input type="file" id="st-file" accept=".xlsx" style="display:none" onchange="uploadSheet(this)">
+        <button class="btn g" onclick="$('st-file').click()">上传选品表</button>
+        <span class="status" id="st-status" style="margin:10px 0 0 8px"></span>
+      </div>
+    </div>
+    <div class="card">
+      <label class="top">🤖 文案 AI 配置（生成抖音文案用；不配 Key 会退回本地模板，文案比较死板）</label>
+      <div class="pillrow">
+        <span class="pill">服务商 <select id="ai-provider" onchange="aiProvChange()" style="width:auto"></select></span>
+        <span class="pill">模型 <input type="text" id="ai-model" placeholder="留空用默认" style="width:180px"></span>
+        <span class="pill">API Key <input type="password" id="ai-key" placeholder="粘贴 Key（留空=沿用已存的）" style="width:240px"></span>
+        <span id="ai-keyhint" style="font-size:12px;color:var(--sub);align-self:center"></span>
+      </div>
+      <div class="pillrow" style="margin-top:8px">
+        <button class="btn b" onclick="aiSave()">保存 AI 配置</button>
+        <button class="btn o" onclick="aiTest()">🧪 连通测试</button>
+        <span class="status" id="ai-status" style="margin:8px 0 0 8px"></span>
+      </div>
+      <p class="desc" style="margin-top:6px">免费方案：到 <b>open.bigmodel.cn</b>（智谱开放平台）注册 → API Keys → 创建 Key，免费模型即可生成文案；填进来保存即可，之后「生成文案」就是 AI 现场创作。</p>
+    </div>
+  </div>
+
+  <!-- ===== 企业微信互通 ===== -->
+  <div class="page" id="page-wecom">
+    <div class="card page-head">
+      <h2 style="display:flex;align-items:center;gap:12px">企业微信互通
+        <span id="wc-badge" style="font-size:14px;font-weight:700;color:#8a93a6;background:#eef1f5;border:1.5px solid #dfe4ea;border-radius:999px;padding:5px 16px;">加载中…</span></h2>
+      <p class="desc">在手机企业微信里远程控制这台机器：查看状态、一键选品、发布、爆款分发；任务结束后结果会自动推送到手机。</p>
+    </div>
+
+    <!-- ① 创建企业自建应用 -->
+    <div class="card">
+      <div class="secrow"><span class="steptag">①</span><b>创建企业自建应用</b></div>
+      <p class="desc" style="margin-top:4px">电脑打开 <b>work.weixin.qq.com</b> 管理后台 →「应用管理」→「自建」→「创建应用」（名称随意，如「免投流工坊」，Logo 可不上传）→ 创建后记下页面的 <b>AgentId</b>；「我的企业」页最底部复制 <b>CorpID（企业ID）</b>；应用详情里点「查看 Secret」并用微信确认后拿到 <b>Secret</b>。</p>
+      <div class="pillrow" style="margin-top:8px">
+        <a class="btn b" style="text-decoration:none" href="https://work.weixin.qq.com" target="_blank">打开企业微信后台 · 应用管理</a>
+      </div>
+    </div>
+
+    <!-- ② 云服务器中转 -->
+    <div class="card">
+      <div class="secrow"><span class="steptag">②</span><b>云服务器中转（API 可信 IP · 回调可达）</b>
+        <span class="r">只需一次，两个工具共用</span></div>
+      <p class="desc" style="margin-top:4px">NAS 无法被企微公网直达（家里是动态地址），API 调用还要求出口是<b>固定可信 IP</b> → 用云服务器中转：企微 API 从云服务器出去（可信 IP 填它），回调也经它转回 NAS。回调地址两种方式任选：<b>云服务器直转</b>（http://云IP/wecom/callback）或 <b>Lucky 反代</b>（填下方「回调域名 + 逆向代理端口」，走 HTTPS 更稳，反代规则指向本机 18081 即可，无需改写路径）。</p>
+      <div class="pillrow" style="margin-top:6px">
+        <span class="pill" style="flex:1">服务器地址 <input type="text" id="wc-server" oninput="wcComposeCb()" placeholder="如 http://云服务器IP（照原样保存，不加后缀）" style="flex:1;min-width:220px">
+          <button class="btn gray" style="margin:0;padding:4px 12px;font-size:12px" onclick="wcPreflight()">预检中转</button></span>
+      </div>
+      <div class="pillrow" style="margin-top:8px">
+        <span class="pill" style="flex:1">回调地址 <input type="text" id="wc-cburl" readonly placeholder="由下方 回调域名:逆向代理端口 自动生成" style="flex:1;min-width:220px;background:#f7f8fa;color:var(--sub)">
+          <button class="btn gray" style="margin:0;padding:4px 12px;font-size:12px" onclick="wcCopyCb()">复制</button></span>
+      </div>
+    </div>
+
+    <!-- ③ 填入凭证并验证 -->
+    <div class="card">
+      <div class="secrow"><span class="steptag">③</span><b>填入凭证并验证</b>
+        <span class="r">Secret / EncodingAESKey 留空 = 沿用已保存的</span></div>
+      <div class="pillrow" style="margin-top:6px">
+        <span class="pill">企业ID <input type="text" id="wc-corpid" placeholder="我的企业 → 企业ID" style="width:190px"></span>
+        <span class="pill">应用Secret <input type="password" id="wc-secret" placeholder="留空 = 不修改" style="width:200px"></span>
+        <span class="pill">应用AgentId <input type="text" id="wc-agentid" placeholder="应用页的 AgentId" style="width:110px"></span>
+      </div>
+      <div class="pillrow" style="margin-top:8px">
+        <span class="pill">Token <input type="text" id="wc-token" placeholder="接收消息页生成" style="width:180px"></span>
+        <span class="pill">EncodingAESKey <input type="password" id="wc-aeskey" placeholder="43位，留空 = 不修改" style="width:220px"></span>
+      </div>
+      <p class="desc" style="margin-top:4px">Token 和 EncodingAESKey 与企业后台「接收消息」里填的要<b>完全一致</b>。回调 URL 填上面的「回调地址」，保存时本机自动通过企微的 URL 验证。</p>
+      <div class="pillrow" style="margin-top:8px">
+        <span class="pill">逆向代理端口 <input type="number" id="wc-cbport" oninput="wcComposeCb()" placeholder="Lucky 对外监听口，如 8888" style="width:150px"></span>
+        <span class="pill">回调域名 <input type="text" id="wc-cbhost" oninput="wcComposeCb()" placeholder="Lucky 反代的域名，如 lhx.xxx.top" style="width:210px"></span>
+        <span class="pill">任务推送 <select id="wc-notify" style="width:auto"><option value="1">开启</option><option value="0">关闭</option></select></span>
+      </div>
+      <p class="desc" style="margin-top:4px">端口填 <b>Lucky 监听的对外端口</b>（爱快映射的那个，回调 URL 用它），不是应用内部监听口；内部口（本机 18081）只填在 Lucky 的转发目标里。</p>
+      <div style="margin-top:8px;display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+        <label style="display:flex;align-items:center;gap:7px;font-size:14px;cursor:pointer">
+          <input type="checkbox" id="wc-enabled" style="width:17px;height:17px;accent-color:#4f6ef2;cursor:pointer">
+          <b>启用快速通道</b>（保存后立即生效）</label>
+        <span class="status" id="wc-run" style="font-size:12.5px;color:var(--sub)"></span>
+      </div>
+      <div class="pillrow" style="margin-top:8px">
+        <button class="btn b big" onclick="wcSave()">保存并应用</button>
+        <button class="btn o" onclick="wcTest()">发送消息测试</button>
+        <button class="btn o" onclick="wcMenuCreate()">📲 创建企微菜单</button>
+        <button class="btn gray" onclick="wcStatusPush()">📱 推送当前登录状态</button>
+        <span class="status" id="wc-status" style="margin:0 0 0 8px"></span>
+      </div>
+    </div>
+
+    <!-- 手机指令 -->
+    <div class="card">
+      <div class="secrow"><b>📱 手机应用发送指令</b>
+        <span class="r">「获取素材 / 发布 / 爆款」回复 Y 后才会真正执行</span></div>
+      <div style="background:#f6f7f9;border:1px solid var(--line);border-radius:8px;padding:10px 14px;font-size:13.5px;line-height:2">
+        <b>状态</b>＝查所有账号抖音/千川登录态　<b>获取素材 20</b>＝确认后一键选品+下载+特效+文案<br>
+        <b>发布</b>＝列出账号，回复「发布 1,3」或「发布 all」再确认　<b>爆款 商品ID</b>＝全员多号分发<br>
+        <b>Y / N</b>＝确认 / 取消上一步　<b>帮助</b>＝查看指令菜单
+      </div>
+    </div>
+
+    <!-- 推送日志 -->
+    <div class="card">
+      <div class="secrow"><b>推送日志</b><span class="r">最近 50 条推送记录 / 当前配置</span></div>
+      <pre class="log" id="wc-summary" style="min-height:120px">（加载中…）</pre>
+    </div>
+  </div>
+
+  <!-- 目录选择弹窗 -->
+  <div id="pathpick">
+    <div>
+      <div style="display:flex;align-items:center;gap:8px">
+        <b id="pp-cur" style="font-size:13px;flex:1;word-break:break-all"></b>
+        <button class="btn gray" style="flex:0 0 auto;margin:0" onclick="ppUp()">上级</button>
+      </div>
+      <div id="pp-list" style="height:260px;overflow:auto;border:1px solid var(--line);border-radius:8px;margin:8px 0"></div>
+      <div style="text-align:right">
+        <button class="btn gray" onclick="ppClose()">取消</button>
+        <button class="btn b" onclick="ppChoose()">选择当前目录</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 补建千川明细弹窗 -->
+  <div id="qcdetail" onclick="if(event.target===this)this.style.display='none'">
+    <div>
+      <div style="display:flex;align-items:center;gap:10px;margin-bottom:6px">
+        <b style="font-size:15px">📋 补建千川明细</b>
+        <span id="qcd-sum" style="font-size:12.5px;color:var(--sub)"></span>
+        <span style="flex:1"></span>
+        <button class="btn gray" style="margin:0;padding:4px 12px;font-size:12px" onclick="dmQcDetail(true)">🔄 刷新</button>
+        <button class="btn gray" style="margin:0" onclick="$('qcdetail').style.display='none'">关闭</button>
+      </div>
+      <div style="font-size:12px;color:var(--sub);margin-bottom:4px">
+        以下为「抖音已发布成功、但千川计划没建成」的商品（与补建任务同一套判定，已扣除忽略/删除项）
+      </div>
+      <div id="qcd-body">（加载中…）</div>
+    </div>
+  </div>
+
+  <!-- 手动登记发布弹窗 -->
+  <div id="mpdlg" onclick="if(event.target===this)this.style.display='none'" style="display:none;position:fixed;inset:0;background:#0008;z-index:50">
+    <div style="max-width:520px">
+      <b style="font-size:15px">✍️ 手动登记发布</b>
+      <div style="font-size:12px;color:var(--sub);margin:4px 0 10px">
+        以前人工发的商品也记进发布台账：商品池「已发布账号」会显示、全员发布/发布时会避让这些账号
+      </div>
+      <div style="display:flex;gap:8px;margin-bottom:8px">
+        <input type="text" id="mp-pid" placeholder="商品ID" readonly
+          style="flex:0 0 200px;padding:6px 10px;border:1px solid var(--line);border-radius:8px;font-family:monospace;font-size:13px;background:var(--bg,#f6f7fb)">
+        <input type="text" id="mp-title" placeholder="标题（可选）"
+          style="flex:1;padding:6px 10px;border:1px solid var(--line);border-radius:8px;font-size:13px">
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px">
+        <input type="text" id="mp-vid" placeholder="作品ID vid（可选，补建/隐藏需要）"
+          style="flex:1;padding:6px 10px;border:1px solid var(--line);border-radius:8px;font-family:monospace;font-size:13px">
+        <input type="date" id="mp-date" style="padding:5px 8px;border:1px solid var(--line);border-radius:8px;font-size:13px">
+      </div>
+      <div style="font-size:12.5px;margin:6px 0 4px"><b>发布到哪些账号：</b></div>
+      <div id="mp-accs" style="display:flex;flex-wrap:wrap;gap:6px 14px;border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin-bottom:8px">
+        （加载中…）</div>
+      <label style="display:flex;align-items:center;gap:6px;font-size:13px;margin:8px 0 12px">
+        <input type="checkbox" id="mp-plan"> 千川计划也已手动建好（勾了补建清单就不会再找它）
+      </label>
+      <div style="text-align:right">
+        <button class="btn gray" onclick="$('mpdlg').style.display='none'">取消</button>
+        <button class="btn b" onclick="mpSave()">💾 保存登记</button>
+      </div>
+    </div>
+  </div>
+
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+let curPage = 'collect';
+let curTab = 'xuanpin';
+let poolCache = [];   // 商品池缓存（状态速览用）
+let siteLogin = {done:0, total:3, sites:{}};   // 三站点登录态
+
+/* ===== 设计稿改版：导航 / 登录检测 / 速览 ===== */
+function scrollToCard(id){
+  const el = $(id); if(!el) return;
+  el.scrollIntoView({behavior:'smooth', block:'start'});
+}
+async function loadLoginStatus(){
+  try{
+    const r = await api('/api/xuanpin/login_status');
+    siteLogin = r;
+    const name = {buyin:'巨量百应', compass:'罗盘', chanxuan:'蝉选'};
+    for(const k in name){
+      const c = $('site-'+k); if(!c) continue;
+      const on = !!(r.sites||{})[k];
+      c.className = 'chip '+(on?'on':'off');
+      c.textContent = name[k]+' · '+(on?'已登录':'未登录');
+    }
+    $('site-ok').textContent = (r.done||0)+' / '+(r.total||3);
+    const ovl = $('ov-login');
+    if(ovl) ovl.textContent = (r.done||0)===0 ? '未登录 (0/3)'
+      : (r.done===r.total ? '全部已登录 ✅' : '部分登录 ('+r.done+'/'+r.total+')');
+    // 锁定执行类按钮：三站点一个都没登录时锁
+    const locked = (r.done||0)===0;
+    ['row-exec','row-fix','row-copy'].forEach(id=>{
+      const el=$(id); if(el) el.classList.toggle('row-locked', locked);
+    });
+    $('run-lock').textContent = locked ? '未登录 · 执行按钮已锁定' : '登录就绪 ('+r.done+'/'+r.total+') · 可执行';
+    $('exec-hint').style.display = locked ? 'inline':'none';
+  }catch(e){}
+}
+function syncParamView(){ /* 参数速览卡已移除，保留空实现兼容表单 oninput */ }
+
+/* ============ 页面切换 ============ */
+/* ============ 侧栏切换（手机窄屏用） ============ */
+function sideToggle(){
+  const open = document.querySelector('.side').classList.toggle('open');
+  $('side-backdrop').classList.toggle('show', open);
+}
+function sideClose(){
+  document.querySelector('.side').classList.remove('open');
+  $('side-backdrop').classList.remove('show');
+}
+function showPage(name){
+  curPage = name;
+  if(window.innerWidth<=900) sideClose();
+  document.querySelectorAll('.page').forEach(p=>p.classList.remove('active'));
+  $('page-'+name).classList.add('active');
+  document.querySelectorAll('.nav-item').forEach(n=>
+    n.classList.toggle('active', n.dataset.p===name));
+  if(name==='pool') loadProducts();
+  if(name==='vnc') loadVnc();
+  if(name==='publish'){ loadToday(); loadAccChecks(); }
+  if(name==='accounts'){ loadDmAccounts(); loadCx(); setInterval(()=>{ if(curPage==='accounts') loadCx(); }, 15000); }
+  if(name==='settings'){ loadSettings(); loadAiCfg(); loadWords(); }
+  if(name==='wecom'){ loadWecom(); }
+  const firstTab = TABS[name] && TABS[name][0];
+  if(firstTab) switchTab(firstTab[0]);
+}
+
+/* ============ 日志（每页独立标签组） ============ */
+const TABS = {
+  collect:  [['xuanpin','采集'], ['dymatrix_gen-fx','素材段'], ['dymatrix_gen-copy','文案生成'],
+             ['dymatrix_copies','文案库']],
+  publish:  [['dymatrix_publish','发布'], ['dymatrix_rehearse','演练'],
+             ['dymatrix_qc-fix','补千川'], ['dymatrix_pause','暂停'], ['dymatrix_hide','隐藏']],
+  pool: [],
+  accounts: [['dymatrix_init','账号'], ['dymatrix_fans','粉丝']],
+  settings: [],
+};
+function buildTabs(){
+  for(const page in TABS){
+    const bar = $('tabs-'+page); if(!bar) continue;
+    bar.innerHTML='';
+    TABS[page].forEach(([key,label])=>{
+      const d=document.createElement('div');
+      d.className='tab'; d.dataset.t=key; d.textContent=label;
+      d.onclick=()=>switchTab(key);
+      bar.appendChild(d);
+    });
+  }
+}
+function switchTab(key){
+  curTab = key;
+  document.querySelectorAll('.tab').forEach(x=>
+    x.classList.toggle('active', x.dataset.t===key));
+  pollLogs();
+}
+async function pollLogs(){
+  const el = $('log-'+curPage); if(!el) return;
+  try{
+    const r = await fetch('/api/logs/latest?task='+encodeURIComponent(curTab));
+    if(r.ok){ const j = await r.json(); el.textContent = j.text || '(暂无日志)';
+      if(curPage==='collect'){
+        const lines = (j.text||'').split('\n').filter(x=>x.trim());
+        const ll=$('log-lines'); if(ll) ll.textContent = lines.length+' 行';
+        const ov=$('ov-log');
+        if(ov && lines.length){
+          const last = lines[lines.length-1];
+          ov.textContent = last.replace(/^\[[^\]]*\]\s*/,'').slice(0,50);
+          ov.title = last;
+        }
+      }
+      if(curPage==='publish'){
+        const lines = (j.text||'').split('\n').filter(x=>x.trim());
+        const ll=$('log-lines-dm'); if(ll) ll.textContent = lines.length+' 行';
+      }
+    }
+  }catch(e){}
+}
+
+/* ============ 通用 ============ */
+function toast(msg){ const t=$('toast'); t.textContent=msg; t.style.display='block';
+  clearTimeout(t._h); t._h=setTimeout(()=>t.style.display='none', 2500); }
+async function api(url, body){
+  const r = await fetch(url, {method: body?'POST':'GET',
+    headers:{'Content-Type':'application/json'},
+    body: body?JSON.stringify(body):undefined});
+  if(!r.ok){ const e = await r.json().catch(()=>({detail:r.statusText}));
+    throw new Error(e.detail || r.statusText); }
+  return r.json();
+}
+
+/* ============ ① 采集与剪辑 ============ */
+async function xpRun(mode){
+  try{
+    await api('/api/xuanpin/run', {
+      mode: mode, source: $('xp-source').value,
+      limit: +$('xp-limit').value, no_fx: false,
+      min_sale: +$('xp-sale').value, min_commission: +$('xp-comm').value});
+    toast({all:'一键采集+剪辑 已启动', select:'仅采集已启动', download:'仅下载已启动',
+           'cart-sync':'选品车写入已启动', 'cart-process':'选品车处理已启动（同步→下载）', 'fix-cover':'补主图已启动'}[mode] || '已启动');
+    switchTab('xuanpin');
+  }catch(e){ toast('启动失败: '+e.message); }
+}
+async function genCopy(force){
+  if(force && !confirm('已有文案的商品也会重新生成，耗时较长，确定？')) return;
+  try{
+    await api('/api/dymatrix/run', {cmd:'gen-copy', force: !!force});
+    toast('文案生成已启动'); switchTab('dymatrix_gen-copy');
+  }catch(e){ toast('启动失败: '+e.message); }
+}
+async function listCopies(){
+  try{
+    await api('/api/dymatrix/run', {cmd:'copies'});
+    switchTab('dymatrix_copies');
+  }catch(e){ toast(e.message); }
+}
+async function genTplSegments(){
+  const sel = [...poolSelSet];
+  const pid = sel.length === 1 ? sel[0] : '';
+  try{
+    await api('/api/tpl-fx/segments', {pid: pid, count: 3, account:'all', real:true});
+    toast(pid ? `已启动 ${pid} 的模板素材段预生成` : '已启动全部商品的模板素材段预生成（幂等，进度见运行日志）');
+  }catch(e){ toast('启动失败: '+e.message); }
+}
+const POOL_BADGE = p => p.has_fx ? `<span class="badge f">素材段×${p.n_seg || 3}</span>`
+  : p.downloaded ? '<span class="badge d">已下载</span>' : '<span class="badge w">待下载</span>';
+let poolSelSet = new Set();   // 勾选保留（跨刷新不丢）
+let poolFilterTxt = '';       // 商品ID筛选
+let poolSort = 0;             // 素材数排序 0默认 -1降序 1升序
+let poolDrag = null;          // 拖动多选状态
+function poolVisibleRows(){
+  let rows = poolCache.filter(p=>!poolFilterTxt || String(p.pid).includes(poolFilterTxt));
+  if(poolSort) rows = [...rows].sort((a,b)=>{
+    const d = (a.n_videos||0)-(b.n_videos||0);
+    return d===0 ? String(a.pid).localeCompare(String(b.pid)) : d*poolSort;
+  });
+  return rows;
+}
+async function loadProducts(){
+  try{
+    const j = await api('/api/products');
+    poolCache = j.products||[];
+    $('pool-root-text').textContent = j.root;
+    $('pool-root-mark').innerHTML = j.root_exists
+      ? '<span class="ok">✅ 目录存在</span>' : '<span class="no2">❌ 目录不存在</span>';
+    // 清理已不存在的勾选（比如刚被删除的）
+    const alive = new Set(poolCache.map(p=>String(p.pid)));
+    poolSelSet = new Set([...poolSelSet].filter(pid=>alive.has(pid)));
+    poolRender();
+  }catch(e){}
+}
+function poolRender(){
+  const tb = $('pool-tbody'); tb.innerHTML='';
+  const all = poolCache;
+  const ovPool = $('ov-pool');
+  if(ovPool){
+    const nDown = all.filter(p=>p.downloaded).length;
+    const nFx = all.filter(p=>p.has_fx).length;
+    ovPool.textContent = `共 ${all.length} 个商品`;
+    ovPool.title = `已下载 ${nDown} · 已出片 ${nFx}`;
+  }
+  const rows = poolVisibleRows();
+  $('pool-empty').style.display = rows.length ? 'none':'block';
+  rows.forEach((p,i)=>{
+    const pid = String(p.pid);
+    const tr=document.createElement('tr');
+    const mat = (p.downloaded?'视频':'') + (p.downloaded&&p.has_fx?' + ':'') + (p.has_fx?'特效':'');
+    const pubBtn = (p.has_fx && p.downloaded)
+      ? `<button class="btn o" style="padding:3px 10px;font-size:12px" onclick="forcedPublish('${p.pid}','${(p.title||'').replace(/[<>"']/g,'')}')">全员发布</button>`
+      : '';
+    const pub = (p.published||[]);
+    const pubCell = pub.map(a=>`<span class="badge d" style="margin:1px 3px 1px 0" title="账号${a.seq}">${a.name}</span>`).join('')
+      + `<button class="btn gray" style="margin:1px 0;padding:1px 7px;font-size:11px"
+          title="手动登记：这个商品在某些账号上人工发布过"
+          onclick="mpOpen('${pid}')">+</button>`;
+    const checked = poolSelSet.has(pid);
+    if(checked) tr.classList.add('sel');
+    tr.innerHTML = `<td><input type="checkbox" class="poolsel" data-pid="${pid}" ${checked?'checked':''} onchange="poolSelChange(this)"></td><td>${i+1}</td><td>${POOL_BADGE(p)}</td>
+      <td style="font-family:monospace">${pid}</td>
+      <td>${(p.title||'').replace(/</g,'&lt;')}</td><td style="text-align:center">${p.downloaded ? (p.n_videos||0) : '-'}</td><td>${mat||'-'}</td>
+      <td>${pubCell}</td><td>${pubBtn}</td>`;
+    tr.oncontextmenu = e => { e.preventDefault(); poolDelete([pid]); };
+    tb.appendChild(tr);
+  });
+  poolSyncBar();
+}
+function poolSyncBar(){
+  const selBtn = $('pool-del-btn');
+  const n = poolSelSet.size;
+  if(selBtn){ selBtn.style.display = n ? 'inline-block':'none';
+              selBtn.textContent = n ? `🗑 删除选中(${n})` : '🗑 删除选中'; }
+  const vis = document.querySelectorAll('#pool-tbody .poolsel');
+  const selAll = $('pool-selall');
+  if(selAll) selAll.checked = vis.length > 0 && [...vis].every(cb=>cb.checked);
+}
+function poolSelChange(cb){
+  const pid = cb.dataset.pid;
+  if(cb.checked) poolSelSet.add(pid); else poolSelSet.delete(pid);
+  const tr = cb.closest('tr');
+  if(tr) tr.classList.toggle('sel', cb.checked);
+  poolSyncBar();
+}
+function poolSelAll(master){
+  document.querySelectorAll('#pool-tbody .poolsel').forEach(cb=>{
+    cb.checked = master.checked;
+    const tr = cb.closest('tr');
+    if(tr) tr.classList.toggle('sel', master.checked);
+    if(master.checked) poolSelSet.add(cb.dataset.pid); else poolSelSet.delete(cb.dataset.pid);
+  });
+  poolSyncBar();
+}
+function poolSetRow(tr, state){
+  if(!tr) return;
+  const cb = tr.querySelector('.poolsel');
+  if(!cb) return;
+  cb.checked = state;
+  tr.classList.toggle('sel', state);
+  if(state) poolSelSet.add(cb.dataset.pid); else poolSelSet.delete(cb.dataset.pid);
+}
+function poolSortToggle(){
+  poolSort = poolSort===0 ? -1 : (poolSort===-1 ? 1 : 0);
+  const mk = $('pool-sort-mark');
+  if(mk) mk.textContent = poolSort===-1 ? '↓' : (poolSort===1 ? '↑' : '');
+  poolRender();
+}
+function poolFilterInput(){
+  poolFilterTxt = ($('pool-filter')||{}).value || '';
+  poolFilterTxt = poolFilterTxt.trim();
+  poolRender();
+}
+/* 鼠标拖动多选：在勾选列按住左键上下拖过行即批量勾选/取消 */
+(function(){
+  document.addEventListener('mousedown', e=>{
+    const td = e.target.closest && e.target.closest('#pool-tbody td');
+    if(!td || td.cellIndex!==0 || e.target.tagName==='INPUT') return;
+    const tr = td.closest('tr');
+    const cb = tr && tr.querySelector('.poolsel');
+    if(!cb) return;
+    poolDrag = { state: !cb.checked };
+    e.preventDefault();
+    poolSetRow(tr, poolDrag.state);
+    poolSyncBar();
+  });
+  document.addEventListener('mouseover', e=>{
+    if(!poolDrag) return;
+    const tr = e.target.closest && e.target.closest('#pool-tbody tr');
+    if(tr){ poolSetRow(tr, poolDrag.state); poolSyncBar(); }
+  });
+  document.addEventListener('mouseup', ()=>{ poolDrag = null; });
+})();
+function poolDeleteSelected(){
+  poolDelete([...poolSelSet]);
+}
+async function stopTask(name){
+  try{ const r = await api('/api/stop/'+name); toast(r.msg || '已停止'); }
+  catch(e){ toast(e.message); }
+}
+/* 商品池：多选删除（表头全选/行勾选/拖动多选/右键单个删） */
+function poolSelChange(cb){
+  const pid = cb.dataset.pid;
+  if(cb.checked) poolSelSet.add(pid); else poolSelSet.delete(pid);
+  const tr = cb.closest('tr');
+  if(tr) tr.classList.toggle('sel', cb.checked);
+  poolSyncBar();
+}
+async function poolDelete(pids){
+  if(!pids || !pids.length){ toast('请先勾选要删除的商品'); return; }
+  const tip = pids.length === 1
+    ? `确定删除商品 ${pids[0]} 吗？`
+    : `确定删除选中的 ${pids.length} 个商品吗？`;
+  if(!confirm(`${tip}\n\n将同步执行：\n① 素材文件夹移入「素材清理回收」（可恢复）\n② 选品表 Excel 删除对应行（自动备份）\n③ 商品池记录删除（发布历史保留）\n\n另外：也可以在表格行上直接点鼠标右键删除单个商品。`)) return;
+  try{
+    const r = await api('/api/pool/delete', {pids});
+    toast(r.msg || '已删除');
+    pids.forEach(pid=>poolSelSet.delete(String(pid)));
+    loadProducts();
+  }catch(e){ toast(e.message); }
+}
+/* 商品池：补充标题（选品广场搜索商品ID → 写回选品表 Excel） */
+async function poolFillTitles(){
+  try{
+    const p = await api('/api/pool/fill-titles?probe=1', {});
+    if(p.done){ toast('所有商品都有标题，无需补充 ✅'); return; }
+    if(!confirm(`有 ${p.missing_total} 个商品缺标题。\n将自动打开采集浏览器到选品广场逐个搜索（每个约 3-5 秒），同时写回选品表 Excel（自动备份）。\n过程中请勿操作「浏览器画面」里的采集浏览器。\n\n开始吗？`)) return;
+    let r, got=0, failed=[], loops=0;
+    do{
+      r = await api('/api/pool/fill-titles?limit=8', {});
+      got += r.got||0;
+      failed = failed.concat(r.failed||[]);
+      loops++;
+      toast(`补充标题中… 剩余 ${r.remaining}/${r.missing_total}（已获取 ${got} 条）`);
+    }while(r && !r.done && loops<60);
+    toast(`✅ 补充完成：在线获取 ${got} 条标题`
+      + (r.excel_written ? `，Excel 补写 ${r.excel_written} 行` : '')
+      + (r.excel_appended ? `，Excel 新增 ${r.excel_appended} 行` : '')
+      + (failed.length ? `；${failed.length} 个没搜到（可能已下架）` : ''));
+    loadProducts();
+  }catch(e){ toast(e.message); }
+}
+/* 商品池：清理空壳文件夹(无视频无特效 / 只有特效没视频 / 视频<=2个) */
+async function poolCleanup(){
+  try{
+    const j = await api('/api/pool/cleanup', {confirm:false});
+    const items = j.items || [];
+    if(!items.length){ toast('素材库很干净，没有空壳文件夹 ✅'); return; }
+    const c1 = items.filter(i=>i.videos===0 && i.fx===0).length;
+    const c2 = items.filter(i=>i.videos===0 && i.fx>0).length;
+    const c3 = items.filter(i=>i.videos>0).length;
+    const lines = items.slice(0,20).map(i=>`${i.pid}（${i.reason}）`).join('\n');
+    const more = items.length>20 ? `\n…等共 ${items.length} 个` : '';
+    if(!confirm(`扫描到 ${items.length} 个待清理文件夹（共 ${j.total_mb} MB）：\n· 空壳(无视频无特效): ${c1} 个\n· 只有特效没视频: ${c2} 个\n· 视频只有1-2个: ${c3} 个\n\n${lines}${more}\n\n确认清理？将移到「素材清理回收」目录（不直接删除，可恢复）。`)) return;
+    const r = await api('/api/pool/cleanup', {confirm:true});
+    toast(r.msg || '清理完成');
+    loadProducts();
+  }catch(e){ toast(e.message); }
+}
+
+/* ============ ② 发布与投放 ============ */
+/* ---- 执行对象账号多选（复选框形式，替代手填序号；与「账号管理」实时一致） ---- */
+function renderAccChecks(boxId, allId, accs){
+  const box = $(boxId); box.innerHTML='';
+  if(!accs.length){
+    box.innerHTML = '<span style="color:var(--sub);font-size:12px">（还没有账号，先到「账号管理」新增）</span>';
+    return;
+  }
+  accs.forEach(a=>{
+    const l=document.createElement('label');
+    l.innerHTML = `<input type="checkbox" class="acc-chk" data-seq="${a.seq}" checked
+        onchange="accSync('${boxId}','${allId}')"> ${escapeHtml(a.name||('账号'+a.seq))}`;
+    box.appendChild(l);
+  });
+  accSync(boxId, allId);
+}
+function accDdToggle(pfx){ $(pfx+'-accdd').classList.toggle('open'); }
+document.addEventListener('click', e=>{
+  document.querySelectorAll('.accdd.open').forEach(dd=>{
+    if(!dd.contains(e.target)) dd.classList.remove('open');
+  });
+});
+function accSync(boxId, allId){
+  const chks=[...$(boxId).querySelectorAll('.acc-chk')];
+  const sel=chks.filter(c=>c.checked).map(c=>+c.dataset.seq);
+  const pfx = boxId==='dm-acc-box' ? 'dm' : 'pl';
+  const hid=$(pfx+'-account');
+  if(hid) hid.value = (!chks.length || sel.length===chks.length) ? 'all' : sel.join(',');
+  $(allId).checked = !chks.length || sel.length===chks.length;
+  const lb=$(pfx+'-accdd-label');
+  if(lb) lb.textContent = !chks.length ? '（无账号）'
+      : sel.length===chks.length ? `全部 ${chks.length} 个账号`
+      : sel.length ? `已选 ${sel.length}/${chks.length} 个` : '未选择';
+}
+function accAllToggle(boxId, allId){
+  const on=$(allId).checked;
+  [...$(boxId).querySelectorAll('.acc-chk')].forEach(c=>c.checked=on);
+  accSync(boxId, allId);
+}
+async function loadAccChecks(){
+  try{
+    const r = await api('/api/dymatrix/accounts');
+    renderAccChecks('dm-acc-box','dm-acc-all', r.accounts||[]);
+  }catch(e){}
+}
+function accValue(hidId){
+  const v = $(hidId).value.trim();
+  if(!v){ toast('请至少勾选一个账号（或点「全选」）'); return ''; }
+  return v;
+}
+async function dmRun(cmd){
+  const acc = accValue('dm-account'); if(!acc) return;
+  try{
+    await api('/api/dymatrix/run', {
+      cmd: cmd, account: acc,
+      pid: '', real: true});
+    toast(cmd==='publish'?'发布任务已启动':'演练已启动');
+    switchTab('dymatrix_'+cmd);
+  }catch(e){ toast('启动失败: '+e.message); }
+}
+async function dmCmd(cmd){
+  const acc = accValue('dm-account'); if(!acc) return;
+  try{
+    await api('/api/dymatrix/run', {
+      cmd: cmd, account: acc,
+      pid: '', real: true});
+    toast('已启动: '+cmd); switchTab('dymatrix_'+cmd);
+  }catch(e){ toast('启动失败: '+e.message); }
+}
+async function dmRunForced(){
+  const acc = accValue('dm-account'); if(!acc) return;
+  const pid = $('dm-forced-pid').value.trim();
+  if(!pid) return toast('请先填商品ID（可在「采集与剪辑」商品池表格点「全员发布」自动填入）');
+  if(!confirm(`确定让账号[${acc}] 每个号都发布商品 ${pid} ？\n多个号按序执行；受每日发布上限限制，超出部分明天再跑。`)) return;
+  try{
+    await api('/api/dymatrix/run', {cmd:'publish',
+      account: acc,
+      pid: pid, real: true});
+    toast(`已启动：全员发布商品 ${pid}`);
+    switchTab('dymatrix_publish');
+  }catch(e){ toast('启动失败: '+e.message); }
+}
+function forcedPublish(pid, title){
+  if(!confirm(`让所有账号各发布一遍商品 ${pid}${title?'（'+title+'）':''}？\n流程：发布挂车→千川建计划→暂停→隐藏；受每日上限限制。`)) return;
+  showPage('publish');
+  $('dm-forced-pid').value = pid;
+  dmRunForced();
+}
+async function dmStop(){
+  const cmds=['publish','rehearse','qc-fix','pause','hide','fans','init',
+              'gen-fx','gen-copy','export','status','copies','setcount'];
+  for(const c of cmds){ try{ await api('/api/stop/dymatrix_'+c); }catch(e){} }
+  toast('已发送停止命令');
+}
+
+/* ---- 手动登记发布（商品池「已发布账号」列的 + 按钮） ---- */
+async function mpOpen(pid){
+  const p = poolCache.find(x=>String(x.pid)===String(pid)) || {};
+  $('mp-pid').value = pid;
+  $('mp-title').value = p.title || '';
+  $('mp-vid').value = '';
+  $('mp-plan').checked = false;
+  $('mp-date').value = new Date(Date.now()-new Date().getTimezoneOffset()*60000)
+    .toISOString().slice(0,10);
+  const box = $('mp-accs');
+  try{
+    const r = await api('/api/dymatrix/accounts');
+    const accs = r.accounts || [];
+    if(!accs.length){ box.innerHTML = '<span style="color:var(--sub)">（还没有账号）</span>'; }
+    else box.innerHTML = accs.map(a=>`
+      <label style="display:flex;align-items:center;gap:4px;font-size:13px;cursor:pointer">
+        <input type="checkbox" class="mp-acc" value="${a.seq}" data-name="${escapeHtml(a.name||('账号'+a.seq))}">
+        ${escapeHtml(a.name||('账号'+a.seq))}</label>`).join('');
+  }catch(e){ box.innerHTML = `<span style="color:var(--red)">账号加载失败</span>`; }
+  $('mpdlg').style.display='block';
+}
+async function mpSave(){
+  const pid = $('mp-pid').value.trim();
+  const seqs = [...document.querySelectorAll('#mp-accs .mp-acc:checked')]
+    .map(c=>+c.value);
+  if(!pid) return toast('缺商品ID');
+  if(!seqs.length) return toast('请勾选至少一个账号');
+  const names = [...document.querySelectorAll('#mp-accs .mp-acc:checked')]
+    .map(c=>c.dataset.name).join('、');
+  const planDone = $('mp-plan').checked;
+  if(planDone && !confirm(`确认登记：商品 ${pid} 已在 ${names} 发布` +
+      (planDone ? '、千川计划也已建好？' : '？')) ) return;
+  try{
+    await api('/api/dymatrix/manual-pub', {
+      pid: pid, seqs: seqs,
+      vid: $('mp-vid').value.trim(),
+      title: $('mp-title').value.trim(),
+      plan_done: planDone,
+      date: $('mp-date').value || ''});
+    toast(`已登记：商品 ${pid} → ${names}${planDone?'（含千川计划）':''}`);
+    $('mpdlg').style.display='none';
+    loadProducts();
+  }catch(e){ toast('登记失败: '+e.message); }
+}
+
+/* ---- 补建千川明细弹窗 ---- */
+async function qcSkip(seq, pid, mode){
+  const isDel = mode==='delete';
+  if(!confirm(`${isDel?'彻底删除':'忽略'}商品 ${pid}（账号${seq}）的补建？\n` +
+      (isDel ? '删除后不再补建，且不可恢复！' : '忽略后不再补建（以后可恢复）。'))) return;
+  try{
+    await api('/api/dymatrix/qc-skip', {seq: seq, pid: pid, mode: mode});
+    toast(isDel?'已删除该项补建':'已忽略该项补建');
+    dmQcDetail(true);      // 刷新弹窗（该项会从列表消失）
+  }catch(e){ toast('操作失败: '+e.message); }
+}
+async function dmRunOne(seq, cmd){
+  if(!confirm(`确定对账号${seq} 启动「补建千川」？`)) return;
+  try{
+    await api('/api/dymatrix/run', {cmd: cmd, account: String(seq),
+      pid: '', real: true});
+    toast(`账号${seq} 补建已启动`);
+    $('qcdetail').style.display='none';
+    switchTab('dymatrix_'+cmd);
+  }catch(e){ toast('启动失败: '+e.message); }
+}
+async function dmQcDetail(manual){
+  $('qcdetail').style.display='block';
+  const body = $('qcd-body');
+  try{
+    const d = await api('/api/dymatrix/qc-pending');
+    const accs = d.accounts || [];
+    const total = accs.reduce((s,a)=>s+a.count,0);
+    $('qcd-sum').textContent = total
+      ? `共 ${accs.length} 个账号 ${total} 个待补建`
+      : '';
+    if(!accs.length){
+      body.innerHTML = '<div class="qcd-empty">✅ 没有 待补建的商品——最近 7 天发布的作品都已建好千川计划</div>';
+      return;
+    }
+    body.innerHTML = accs.map(a=>`
+      <details>
+        <summary><b>${escapeHtml(a.name)}</b>
+          <span style="color:var(--red);font-weight:700">${a.count} 个</span>
+          <span style="flex:1"></span>
+          <button class="btn b" style="margin:0;padding:3px 10px;font-size:11px"
+            onclick="event.preventDefault();dmRunOne(${a.seq},'qc-fix')">只补这个号</button>
+        </summary>
+        ${a.items.map(it=>`
+          <div class="qcd-item">
+            <span class="pid">${escapeHtml(it.pid)}</span>
+            ${it.title?`｜${escapeHtml(it.title)}`:''}
+            ${it.ts?`<span style="color:var(--sub)">｜发布于 ${escapeHtml(it.ts.slice(0,16))}</span>`:''}
+            <span style="flex:1"></span>
+            <button class="btn gray" style="margin:0;padding:2px 8px;font-size:11px"
+              title="以后不再补建这项（可恢复：用台账工具 qc_redo.py 移出忽略名单）"
+              onclick="qcSkip(${a.seq},'${it.pid}','ignore')">忽略</button>
+            <button class="btn r2" style="margin:0;padding:2px 8px;font-size:11px"
+              title="彻底移出补建清单，不可恢复"
+              onclick="qcSkip(${a.seq},'${it.pid}','delete')">删除</button>
+          </div>`).join('')}
+      </details>`).join('');
+    if(manual) toast('明细已刷新');
+  }catch(e){
+    body.innerHTML = `<div class="qcd-empty" style="color:var(--red)">加载失败：${escapeHtml(e.message)}</div>`;
+  }
+}
+
+/* ---- 今日统计与配额（旧GUI「今日统计」「今日已登记」的 Web 版） ---- */
+async function loadToday(manual){
+  try{
+    const d = await api('/api/dymatrix/today');
+    const tb = $('td-tbody'); tb.innerHTML='';
+    const rows = d.accounts || [];
+    const has = rows.some(a=>a.fx_count||a.plan_count||a.qc_videos||a.hide_count||a.published||a.extra);
+    $('td-empty').style.display = has ? 'none':'block';
+    rows.forEach(a=>{
+      const tr=document.createElement('tr');
+      const limitCell = a.limit != null
+        ? `${a.limit}`
+        : '<span style="color:var(--sub)">未采集</span>';
+      const leftCell = a.left != null
+        ? (a.left>0 ? `<b style="color:var(--green)">${a.left}</b>` : '<span style="color:var(--red)">0</span>')
+        : '-';
+      tr.innerHTML = `<td><b>${a.name}</b></td>
+        <td>${a.fx_count}</td><td>${a.plan_count}</td><td>${a.exists_count||0}</td><td>${a.qc_videos}</td>
+        <td>${a.hide_count}</td>
+        <td><input type="number" min="0" value="${a.extra||0}" style="width:58px"
+             id="td-extra-${a.seq}"> <button class="btn b" style="padding:3px 8px;font-size:11px"
+             onclick="regExtra(${a.seq})">存</button></td>
+        <td>${limitCell}</td><td>${leftCell}</td>`;
+      tb.appendChild(tr);
+    });
+    tdDetailsCache = (d.details||[]);   // 全量保留：筛选下拉要覆盖今天所有账号，不能截断
+    syncTdFilters();
+    renderTdDetails();
+    if(manual) toast('统计已刷新');
+  }catch(e){ if(manual) toast(e.message); }
+}
+let tdDetailsCache = [];
+function syncTdFilters(){
+  const acc = $('td-f-acc'), step = $('td-f-step');
+  if(!acc || !step) return;
+  const keepA = acc.value, keepS = step.value;
+  const accs = [...new Set(tdDetailsCache.map(x=>x.name||'').filter(Boolean))];
+  const steps = [...new Set(tdDetailsCache.map(x=>x.step||'').filter(Boolean))];
+  acc.innerHTML = '<option value="">全部账号</option>' + accs.map(a=>`<option>${escapeHtml(a)}</option>`).join('');
+  step.innerHTML = '<option value="">全部动作</option>' + steps.map(s=>`<option>${escapeHtml(s)}</option>`).join('');
+  if([...acc.options].some(o=>o.value===keepA)) acc.value = keepA;
+  if([...step.options].some(o=>o.value===keepS)) step.value = keepS;
+}
+function renderTdDetails(){
+  const dt = $('td-details'); if(!dt) return;
+  const fa = ($('td-f-acc')||{}).value || '';
+  const fs = ($('td-f-step')||{}).value || '';
+  const fo = ($('td-f-ok')||{}).value || '';
+  dt.innerHTML = '';
+  const matched = [];
+  tdDetailsCache.forEach(x=>{
+    if(fa && (x.name||'')!==fa) return;
+    if(fs && (x.step||'')!==fs) return;
+    if(fo==='ok' && !x.ok) return;
+    if(fo==='fail' && x.ok) return;
+    matched.push(x);
+  });
+  const CAP = 300;                    // 渲染上限：最多画最近 300 行，防 DOM 过大
+  matched.slice(-CAP).forEach(x=>{
+    const tr=document.createElement('tr');
+    tr.innerHTML = `<td>${(x.ts||'').slice(11,19)}</td><td>${escapeHtml(x.name||'')}</td>
+      <td>${escapeHtml(x.step||'')}</td><td>${x.ok?'✅':'<span style="color:var(--red)">❌</span>'}</td>
+      <td style="font-size:11.5px;color:var(--sub)">${(x.detail||'').replace(/</g,'&lt;').slice(0,120)}</td>`;
+    dt.appendChild(tr);
+  });
+  const c = $('td-f-count');
+  if(c) c.textContent = `显示 ${Math.min(matched.length, CAP)} / ${tdDetailsCache.length} 条`
+      + (matched.length > CAP ? `（筛选结果仅列最近 ${CAP} 条）` : '');
+}
+async function regExtra(seq){
+  const v = +($('td-extra-'+seq).value||0);
+  try{
+    const r = await api(`/api/dymatrix/extra?seq=${seq}&count=${v}`);
+    toast(`账号${seq} 手动已发已登记 ${r.extra} 条（只对今天有效）`);
+    loadToday();
+  }catch(e){ toast(e.message); }
+}
+/* 每日上限不再手动设定：每天 0 点自动按粉丝数采集更新（2026-11-24） */
+
+/* ============ 账号管理 ============ */
+async function login(kind, name, url){
+  try{ const r = await api('/api/login', {kind, name: name||'', url: url||''});
+    if(r.ok === false){ toast('启动失败: '+(r.error||'原因未知').slice(0,160)); return; }
+    toast('浏览器已在容器桌面打开，请点左侧菜单「浏览器画面」查看'); }
+  catch(e){ toast(e.message); }
+}
+/* ---- 发布账号表格管理（选中行 + 增删改查，登录态互不冲突） ---- */
+let dmAccs = [], dmSelSeq = null;
+function dmRename(seq, old){
+  const n = prompt('修改账号名称：', old||'');
+  if(n===null) return;
+  if(!n.trim()) return toast('名称不能为空');
+  api(`/api/dymatrix/account/edit?seq=${seq}&name=${encodeURIComponent(n.trim())}`)
+    .then(()=>{ toast('已改名: '+n.trim()); loadDmAccounts(); loadToday(); })
+    .catch(e=>toast('改名失败: '+e.message));
+}
+async function dmSetFlag(seq, on){
+  try{
+    if(on && !confirm('开启账号'+seq+' 的「逐条发布」模式？\n效果：发一条 → 千川建计划 → 立刻设私密 → 再发下一条，\n防作品长时间公开被判违规扣健康分。')) return;
+    await api('/api/dymatrix/account/setflag?seq='+seq+'&value='+(on?1:0));
+    toast('账号'+seq+(on?' 已开启':' 已关闭')+'逐条发布');
+    loadDmAccounts();
+  }catch(e){ toast('设置失败: '+e.message); }
+}
+async function dmSetHealth(seq, on){
+  if(on && !confirm('把账号'+seq+' 标记为「健康分不足」？\n限制：每天最多添加购物车 1 次，每周最多 3 次；用完自动停止发布。\n已发布作品的千川计划仍可正常补建。如需完全不发布请用「封禁」。')) return;
+  if(!on && !confirm('取消账号'+seq+' 的「健康分不足」标记，恢复按粉丝数正常发布？')) return;
+  try{
+    await api('/api/dymatrix/account/setflag?seq='+seq+'&key=health_low&value='+(on?1:0));
+    toast('账号'+seq+(on?' 已标记健康分不足（购物车限1次/天、3次/周）':' 已恢复正常发布'));
+    loadDmAccounts();
+  }catch(e){ toast('设置失败: '+e.message); }
+}
+async function dmSetBanned(seq, on){
+  if(on && !confirm('把账号'+seq+' 标记为「封禁」？\n效果：每天发布任务直接跳过该号、不发布任何作品（连 1 条也不发）。\n隐藏作品/暂停计划/粉丝采集仍会正常执行。')) return;
+  if(!on && !confirm('取消账号'+seq+' 的「封禁」标记，恢复发布？')) return;
+  try{
+    await api('/api/dymatrix/account/setflag?seq='+seq+'&key=banned&value='+(on?1:0));
+    toast('账号'+seq+(on?' 已封禁（发布时跳过）':' 已解封'));
+    loadDmAccounts();
+  }catch(e){ toast('设置失败: '+e.message); }
+}
+async function loadDmAccounts(){
+  try{
+    const r = await api('/api/dymatrix/accounts');
+    dmAccs = r.accounts || [];
+    const d = r.daily || {};
+    const dc = $('dm-daily-check');
+    if(dc) dc.innerHTML = d.ts
+      ? `每日检测：<b>${d.ts}</b> · 抖音 <b style="color:${d.douyin_ok===d.total?'#16a34a':'#b25e00'}">${d.douyin_ok}/${d.total}</b> · 千川 <b style="color:${d.qianchuan_ok===d.total?'#16a34a':'#b25e00'}">${d.qianchuan_ok}/${d.total}</b>`
+      : '每日检测：未运行（每天 00:00 自动检测抖音/千川登录态）';
+    renderAccChecks('dm-acc-box','dm-acc-all', dmAccs);   // 执行对象多选框同步刷新
+    renderAccChecks('dm-acc-box','dm-acc-all', dmAccs);
+    const tb = $('dm-tbody'); tb.innerHTML='';
+    $('dm-empty').style.display = dmAccs.length ? 'none':'block';
+    dmAccs.forEach(a=>{
+      const tr=document.createElement('tr');
+      tr.style.cursor='pointer';
+      if(dmSelSeq===a.seq) tr.classList.add('sel');
+      tr.onclick = ()=>{ dmSelSeq = (dmSelSeq===a.seq? null : a.seq); loadDmAccounts(); };
+      const stCell = a.logged ? '<span class="badge f">已登录</span>'
+                              : '<span class="badge w">未登录</span>';
+      const dyCell = a.douyin_logged ? '<span class="badge f">已登录</span>' : '<span class="badge w">未登录</span>';
+      const qcCell = a.qianchuan_logged ? '<span class="badge f">已登录</span>' : '<span class="badge w">未登录</span>';
+      const obi = a.one_by_one
+        ? `<span class="badge f" style="cursor:pointer" title="逐条发布：发一条→建计划→立刻设私密→下一条。点击关闭" onclick="event.stopPropagation();dmSetFlag(${a.seq},false)">逐条 ON</span>`
+        : `<span class="badge w" style="cursor:pointer" title="开启后：发一条→建计划→立刻设私密→下一条，防作品被判违规扣健康分。点击开启" onclick="event.stopPropagation();dmSetFlag(${a.seq},true)">批量</span>`;
+      const hl = a.health_low
+        ? `<span class="badge" style="cursor:pointer;background:#fde8e8;color:#c62828;font-weight:700" title="健康分不足（低）：购物车今日 ${a.cart_today||0}/1 次、本周 ${a.cart_week||0}/3 次；用完自动停止发布。点击恢复正常" onclick="event.stopPropagation();dmSetHealth(${a.seq},false)">低</span>`
+        : `<span class="badge w" style="cursor:pointer" title="点击标记为「健康分不足」：购物车每天限 1 次、每周限 3 次" onclick="event.stopPropagation();dmSetHealth(${a.seq},true)">正常</span>`;
+      const bn = a.banned
+        ? `<span class="badge" style="cursor:pointer;background:#ffd6d6;color:#b71c1c;font-weight:700" title="已封禁：每天发布任务直接跳过该号，不发布任何作品。点击解封" onclick="event.stopPropagation();dmSetBanned(${a.seq},false)">🚫 是</span>`
+        : `<span class="badge w" style="cursor:pointer" title="点击标记为「封禁」：该号每天发布直接跳过、不发布任何作品" onclick="event.stopPropagation();dmSetBanned(${a.seq},true)">否</span>`;
+      const fansCell = (a.fans === null || a.fans === undefined || a.fans === '')
+        ? '<span style="color:var(--sub)">-</span>'
+        : `<span title="${a.fans_ts ? '采集时间 ' + a.fans_ts : '每天 00:00 随发布上限一起采集'}" style="cursor:default">${dmFmtFans(a.fans)}</span>`;
+      tr.innerHTML = `<td><b style="cursor:pointer;border-bottom:1px dashed var(--sub)"
+        title="点击修改账号名称" onclick="event.stopPropagation();dmRename(${a.seq},'${escapeHtml(a.name)}')">${escapeHtml(a.name)}</b></td>
+        <td>${a.remark ? escapeHtml(a.remark) : '<span style="color:var(--sub)">-</span>'}</td>
+        <td><span style="cursor:pointer;border-bottom:1px dashed var(--sub)"
+          title="点击填写/修改实名人（仅本地备注用，不影响登录）"
+          onclick="event.stopPropagation();dmSetRealname(${a.seq})">${a.realname ? escapeHtml(a.realname) : '<span style="color:var(--sub)">填写</span>'}</span></td>
+        <td>${fansCell}</td>
+        <td>${a.running?'<span class="badge f">运行中</span>':'未打开'}</td>
+        <td>${obi}</td>
+        <td>${hl}</td>
+        <td>${bn}</td>
+        <td>${dyCell}</td>
+        <td>${qcCell}</td>`;
+      tb.appendChild(tr);
+    });
+  }catch(e){}
+}
+function dmFmtFans(n){
+  // 粉丝数显示：>=1万 缩写为 x.x万，其余原样（台账里是整数）
+  const v = parseInt(n, 10);
+  if (isNaN(v)) return '-';
+  if (v >= 10000){
+    const w = v / 10000;
+    return (w >= 100 ? Math.round(w) : Math.round(w * 10) / 10) + '万';
+  }
+  return String(v);
+}
+async function dmSetRealname(seq){
+  const a = dmAccs.find(x=>x.seq===seq);
+  if(!a) return;
+  const v = prompt(`账号 ${seq} 的实名人（可留空，仅作本地备注）:`, a.realname||'');
+  if(v === null) return;
+  try{
+    await api('/api/dymatrix/account/edit?seq='+seq+'&realname='+encodeURIComponent(v.trim().slice(0,30)));
+    toast('实名人已保存'); loadDmAccounts();
+  }catch(e){ toast(e.message); }
+}
+async function dmLoginDaily(){
+  try{
+    const r = await api('/api/dymatrix/login-daily');
+    toast(`检测完成：抖音 ${r.douyin_ok}/${r.checked} · 千川 ${r.qianchuan_ok}/${r.checked}`);
+    loadDmAccounts();
+  }catch(e){ toast(e.message); }
+}
+function _selName(){
+  const a = dmAccs.find(x=>x.seq===dmSelSeq);
+  if(!a){ toast('请先点一行选中账号'); return null; }
+  return a;
+}
+async function dmAdd(){
+  const remark = prompt('新账号备注（可留空，如：精选好物）:') ?? null;
+  if(remark === null) return;
+  try{
+    const r = await api('/api/dymatrix/account/add?remark='+encodeURIComponent(remark.trim()));
+    dmSelSeq = r.seq;
+    toast(`账号 ${r.seq} 已创建（独立浏览器目录 ${r.profile}）`);
+    loadDmAccounts();
+  }catch(e){ toast(e.message); }
+}
+async function dmSel(action){
+  const a = _selName(); if(!a) return;
+  try{
+    if(action==='open'){
+      await api('/api/dymatrix/account/open?seq='+a.seq);
+      toast(`账号 ${a.seq} 浏览器已打开，请切到「浏览器画面」扫码抖音 + 登千川`);
+      setTimeout(loadDmAccounts, 1500);
+    }else if(action==='check'){
+      const r = await api('/api/dymatrix/account/check?seq='+a.seq);
+      toast(`账号 ${a.seq}：${r.logged?'已登录 ✅':'未登录（点「打开浏览器」扫码）'}｜浏览器${r.running?'运行中':'未打开'}`);
+      loadDmAccounts();
+    }else if(action==='close'){
+      await api('/api/dymatrix/account/close?seq='+a.seq);
+      toast(`账号 ${a.seq} 浏览器已关闭（不影响其他账号）`);
+      setTimeout(loadDmAccounts, 1200);
+    }else if(action==='edit'){
+      const remark = prompt(`修改账号 ${a.seq} 的备注:`, a.remark||'') ?? null;
+      if(remark === null) return;
+      await api('/api/dymatrix/account/edit?seq='+a.seq+'&remark='+encodeURIComponent(remark.trim()));
+      toast('备注已保存'); loadDmAccounts();
+    }else if(action==='delete'){
+      if(!confirm(`确定删除账号 ${a.seq}${a.remark?'（'+a.remark+'）':''}？\n其独立浏览器目录和登录态会一并删除，此操作不可恢复！`)) return;
+      const r = await api('/api/dymatrix/account/delete?seq='+a.seq);
+      toast(`账号 ${a.seq} 已删除${r.removed_dir?'（浏览器目录已清理）':''}`);
+      if(dmSelSeq===a.seq) dmSelSeq = null;
+      loadDmAccounts();
+    }
+  }catch(e){ toast(e.message); }
+}
+function escapeHtml(s){
+  return String(s).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+async function cxAdd(){
+  const name = $('cx-name').value.trim(); if(!name) return toast('请输入账号名');
+  try{ await api('/api/xuanpin/add-compass?name='+encodeURIComponent(name));
+    toast('已添加，请点「打开浏览器登录」扫码'); loadCx(); }
+  catch(e){ toast(e.message); }
+}
+async function cxLogin(){
+  if(!cxSel) return toast('请先在下面表格里点选要登录的账号行');
+  try{ await api('/api/xuanpin/login-compass?name='+encodeURIComponent(cxSel));
+    toast(`罗盘账号「${cxSel}」浏览器已打开，请到「浏览器画面」扫码`); }
+  catch(e){ toast(e.message); }
+}
+let cxSel = '';
+const MAIN_NAME = '账号1(主浏览器)';
+async function cxDel(){
+  if(!cxSel) return toast('请先在下面表格里点选要删除的账号行');
+  if(cxSel === MAIN_NAME) return toast('主浏览器是固定账号，不能删除');
+  if(!confirm(`确定删除罗盘账号「${cxSel}」吗？（只删记录，登录目录保留在 compass-accounts 里）`)) return;
+  try{ await api('/api/xuanpin/del-compass?name='+encodeURIComponent(cxSel));
+    toast(`已删除「${cxSel}」`); cxSel='';
+    const h = $('cx-sel-hint'); if(h) h.textContent = '未选中账号（点下面表格行选择）';
+    loadCx(); }
+  catch(e){ toast(e.message); }
+}
+function cxPick(name, tr){
+  cxSel = name;
+  document.querySelectorAll('#cx-tbody tr').forEach(r=>r.classList.remove('sel'));
+  tr.classList.add('sel');
+  const h = $('cx-sel-hint');
+  if(h){ h.innerHTML = `已选中：<b style="color:#6d5cf6">${escapeHtml(name)}</b>`; }
+}
+async function loadCx(){
+  try{
+    const rows = await api('/api/xuanpin/compass-status');
+    const tb = $('cx-tbody'); tb.innerHTML='';
+    $('cx-empty').style.display = rows.length ? 'none':'block';
+    rows.forEach(a=>{
+      const tr=document.createElement('tr');
+      tr.style.cursor = 'pointer';
+      tr.title = '点击选中该账号，再用上方「打开浏览器登录"';
+      tr.onclick = () => cxPick(a.name, tr);
+      if(cxSel === a.name) tr.classList.add('sel');
+      const q = a.quota_left;
+      const qHtml = q === 0 ? '<span style="color:var(--red);font-weight:700">0（已用尽）</span>'
+                  : (q != null ? q : '-');
+      const nameHtml = escapeHtml(a.name) +
+        (a.main ? ' <span class="badge f" style="background:#efeaff;color:#6d5cf6">主浏览器</span>' : '');
+      tr.innerHTML = `<td>${nameHtml}</td><td>${a.port}</td>
+        <td>${a.running?'<span class="badge f">运行中</span>':'未运行'}</td>
+        <td>${a.logged?'<span class="badge f">已登录</span>':
+             (a.running?'<span class="badge w">未登录</span>':'<span style="color:var(--sub);font-size:12px">未检测（浏览器没开）</span>')}</td>
+        <td>${qHtml}</td>`;
+      tb.appendChild(tr);
+    });
+  }catch(e){}
+}
+
+/* ============ 浏览器画面(noVNC 内嵌，自动探测端口) ============ */
+let vncLoaded = false;
+function loadVnc(){
+  const fr = $('vnc-frame');
+  if(!fr || vncLoaded) return;
+  const badge = $('ov-vnc');
+  const host = location.hostname;
+  (async ()=>{
+    for(const p of [16080, 6080, 6081, 5800]){
+      try{
+        await fetch('http://'+host+':'+p+'/vnc.html', {mode:'no-cors', cache:'no-store'});
+        fr.src = 'http://'+host+':'+p+'/vnc.html?autoconnect=1&resize=scale&reconnect=1';
+        if(badge){
+          badge.textContent = '已连接 :'+p;
+          badge.style.color = '#0f9d58'; badge.style.background = '#eaf7ef'; badge.style.borderColor = '#bfe6cf';
+        }
+        vncLoaded = true;
+        return;
+      }catch(e){}
+    }
+    if(badge){
+      badge.textContent = '未探测到桌面服务';
+      badge.style.color = '#d46b08'; badge.style.background = '#fff4ec'; badge.style.borderColor = '#ffd9b3';
+    }
+  })();
+}
+async function openVNC(){
+  const host = location.hostname;
+  for(const p of [16080, 6080, 6081, 5800]){
+    try{
+      await fetch('http://'+host+':'+p+'/vnc.html', {mode:'no-cors', cache:'no-store'});
+      window.open('http://'+host+':'+p+'/vnc.html','_blank');
+      return;
+    }catch(e){}
+  }
+  toast('远程桌面端口探测失败(16080/6080 都不通)，请检查容器是否在运行');
+}
+
+/* ============ 设置 ============ */
+function updateCleanHint(){
+  const on = $('st-autoclean').checked;
+  const smv = $('st-shell-max').value;
+  $('st-autoclean-hint').textContent = on
+    ? `（每轮采集结束后清理空壳及视频≤${smv}条的商品）` : '（已关闭，可不勾）';
+}
+async function loadSettings(){
+  try{
+    const s = await api('/api/settings');
+    $('st-xlsx').value = s.xp_xlsx; $('st-out').value = s.xp_out_root;
+    $('st-music').value = s.xp_music || ''; $('st-tpl').value = s.xp_templates || '';
+    const keyReady = (s.xp_api_key_set !== undefined);  // 后端是否已支持(需重启 webui)
+    $('st-apikey').value = '';  // 卡密不回传, 留空=沿用
+    $('st-apikey').disabled = !keyReady;
+    $('st-autoclean').disabled = !keyReady;
+    $('st-autoclean').checked = (s.xp_autoclean !== '0');
+    const smvReady = (s.xp_shell_max_videos !== undefined);
+    $('st-shell-max').disabled = !smvReady;
+    $('st-shell-max').value = s.xp_shell_max_videos || '3';
+    const smv = $('st-shell-max').value;
+    $('st-autoclean-hint').textContent = (s.xp_autoclean !== '0')
+      ? `（每轮采集结束后清理空壳及视频≤${smv}条的商品）` : '（已关闭，可不勾）';
+    const pauseReady = (s.flow_auto_pause !== undefined);  // 后端是否已支持(需重启 webui)
+    $('st-pause-plan').disabled = !pauseReady;
+    $('st-pause-plan').checked = !!s.flow_auto_pause;
+    $('st-pause-plan-hint').textContent = !pauseReady
+      ? '（需重启 webui 后可设置）'
+      : (s.flow_auto_pause ? '（当前：发完计划后暂停）' : '（当前：发完计划不暂停，计划正常投放）');
+    $('st-apikey-hint').textContent = !keyReady
+      ? '⚠️ 后端尚未更新：请重启 webui 服务后可在此改卡密（重启不影响容器/浏览器配置）'
+      : (s.xp_api_key_set ? ('当前卡密: ' + (s.xp_api_key_masked || '已设置') + '（留空保持不变）') : '当前未设置卡密（将用内置兜底值）');
+    const mark = ok => ok ? '✅' : '❌';
+    $('st-status').textContent =
+      `选品表${mark(s.xp_xlsx_exists)}  素材库${mark(s.xp_out_root_exists)}  音乐库${mark(s.xp_music_exists)}  模板${mark(s.xp_templates_exists)}`;
+  }catch(e){}
+}
+function toggleKey(){
+  const el = $('st-apikey');
+  const show = el.type === 'password';
+  el.type = show ? 'text' : 'password';
+  const btn = el.nextElementSibling;
+  if (btn) btn.textContent = show ? '隐藏' : '显示';
+}
+async function saveSettings(){
+  try{
+    const r = await api('/api/settings', {
+      xp_xlsx: $('st-xlsx').value.trim(),
+      xp_out_root: $('st-out').value.trim(),
+      xp_music: $('st-music').value.trim(),
+      xp_templates: $('st-tpl').value.trim(),
+      xp_api_key: $('st-apikey').value.trim(),
+      xp_autoclean: $('st-autoclean').checked ? '1' : '0',
+      xp_shell_max_videos: $('st-shell-max').value.trim(),
+      flow_auto_pause: $('st-pause-plan').checked});
+    toast('已保存' + (r.warn ? '（注意: '+r.warn+'）' : '') + ' · 设置在下次发布/采集任务生效');
+    loadSettings(); loadProducts();
+  }catch(e){ toast(e.message); }
+}
+/* ============ 违规词管理 ============ */
+async function loadWords(){
+  try{
+    const j = await api('/api/words');
+    if(!j.ok) return;
+    $('w-download').value = (j.words.download || []).join('\n');
+    $('w-selection').value = (j.words.selection || []).join('\n');
+    $('w-download-count').textContent = `当前 ${(j.words.download||[]).length} 个词`;
+    $('w-selection-count').textContent = `当前 ${(j.words.selection||[]).length} 个词`;
+    $('w-live-dir').textContent = '生效文件目录: ' + (j.live_dir || '') + '（修改后下次采集自动读取，无需重启）';
+  }catch(e){}
+}
+async function saveWords(){
+  try{
+    const j = await api('/api/words', {
+      download: $('w-download').value,
+      selection: $('w-selection').value});
+    if(!j.ok) throw new Error(j.error || '保存失败');
+    toast('违规词已保存: 下载 ' + j.counts.download + ' 个 / 选品 ' + j.counts.selection + ' 个（下次采集生效）');
+    loadWords();
+  }catch(e){ toast(e.message); }
+}
+/* ============ 文案 AI 配置 ============ */
+let aiProviders = {};
+async function loadAiCfg(){
+  try{
+    const r = await api('/api/dymatrix/ai');
+    aiProviders = r.providers || {};
+    const sel = $('ai-provider');
+    sel.innerHTML = Object.entries(aiProviders)
+      .map(([k,v])=>`<option value="${k}">${v.label}</option>`).join('');
+    sel.value = aiProviders[r.provider] ? r.provider : 'zhipu';
+    $('ai-model').value = r.model || '';
+    $('ai-key').value = '';
+    $('ai-keyhint').textContent = r.has_key ? `已存 Key（${r.key_hint}）` : '⚠️ 还没填 Key，现在生成的是本地模板文案';
+  }catch(e){}
+}
+function aiProvChange(){
+  const p = aiProviders[$('ai-provider').value];
+  if(p) $('ai-model').value = p.model;
+}
+async function aiSave(){
+  try{
+    const r = await api('/api/dymatrix/ai', {
+      provider: $('ai-provider').value,
+      api_key: $('ai-key').value.trim(),
+      model: $('ai-model').value.trim(),
+      enabled: true});
+    toast('AI 配置已保存（模型 ' + r.model + (r.has_key ? '，Key 已就绪）' : '，⚠️ Key 为空）'));
+    loadAiCfg();
+  }catch(e){ toast(e.message); }
+}
+async function aiTest(){
+  const st = $('ai-status'); st.textContent = '测试中…';
+  try{
+    const r = await api('/api/dymatrix/ai-test', {});
+    st.innerHTML = r.ok
+      ? '<span style="color:var(--green)">✅ AI 连通正常，生成示例：' + escapeHtml(JSON.stringify(r.result).slice(0,80)) + '</span>'
+      : '<span style="color:var(--red)">❌ ' + escapeHtml(r.error||'') + '</span>';
+  }catch(e){ st.innerHTML = '<span style="color:var(--red)">❌ ' + escapeHtml(e.message) + '</span>'; }
+}
+
+/* ============ 企业微信互通配置（照亮切工坊版式） ============ */
+function wcComposeCb(){
+  const host = $('wc-cbhost').value.trim(), port = ($('wc-cbport').value||'').trim();
+  const srv = $('wc-server').value.trim().replace(/\/+$/,'');
+  let url = '';
+  if(host && port) url = `https://${host}:${port}/wecom/callback`;   // Lucky 反代
+  else if(srv) url = `${srv}/wecom/callback`;                        // 云服务器直转
+  $('wc-cburl').value = url;
+}
+function wcCopyCb(){
+  const v = $('wc-cburl').value;
+  if(!v) return toast('回调地址还没生成');
+  (navigator.clipboard ? navigator.clipboard.writeText(v) : Promise.reject())
+    .then(()=>toast('已复制回调地址'))
+    .catch(()=>{ const t=document.createElement('textarea'); t.value=v;
+      document.body.appendChild(t); t.select();
+      try{ document.execCommand('copy'); toast('已复制回调地址'); }
+      catch(e){ toast('复制失败，请手动选中复制'); }
+      document.body.removeChild(t); });
+}
+async function wcPreflight(){
+  const st = $('wc-status'); st.textContent = '预检中转中…';
+  try{
+    const r = await api('/api/wecom/preflight', {server: $('wc-server').value.trim()});
+    st.innerHTML = '<span style="color:var(--green)">✅ '+escapeHtml(r.msg)+'</span>';
+  }catch(e){ st.innerHTML = '<span style="color:var(--red)">❌ '+escapeHtml(e.message)+'</span>'; }
+}
+async function loadWecom(){
+  try{
+    const r = await api('/api/wecom/config');
+    const c = r.cfg||{};
+    $('wc-enabled').checked = !!c.enabled;
+    $('wc-notify').value = (c.notify!==false) ? '1':'0';
+    $('wc-corpid').value = c.corpid||'';
+    $('wc-agentid').value = c.agentid||'';
+    $('wc-token').value = c.token||'';
+    $('wc-secret').value = c.secret||'';
+    $('wc-aeskey').value = c.aes_key||'';
+    $('wc-server').value = (c.proxy_base||'').replace(/\/qyapi\/?$/,'');
+    $('wc-cbhost').value = c.cb_host||'';
+    $('wc-cbport').value = c.cb_port||'';
+    wcComposeCb();
+    // 状态徽章
+    const bd = $('wc-badge');
+    const ok = c.enabled && c.corpid && c.agentid && c.secret && c.token && c.aes_key;
+    if(ok){ bd.textContent = '已启用';
+            bd.style.cssText = 'font-size:14px;font-weight:700;color:#178a4c;background:#e8f7ef;border:1.5px solid #bfe8cf;border-radius:999px;padding:5px 16px;'; }
+    else if(c.enabled){ bd.textContent = '已启用 · 凭证不全';
+            bd.style.cssText = 'font-size:14px;font-weight:700;color:#b25e00;background:#fff4e0;border:1.5px solid #f0dcb0;border-radius:999px;padding:5px 16px;'; }
+    else if(c.corpid){ bd.textContent = '已关闭';
+            bd.style.cssText = 'font-size:14px;font-weight:700;color:#b25e00;background:#fff4e0;border:1.5px solid #f0dcb0;border-radius:999px;padding:5px 16px;'; }
+    else { bd.textContent = '未配置';
+            bd.style.cssText = 'font-size:14px;font-weight:700;color:#8a93a6;background:#eef1f5;border:1.5px solid #dfe4ea;border-radius:999px;padding:5px 16px;'; }
+    // 运行状态
+    $('wc-run').textContent = c.monitor
+      ? '运行状态 · 后台轮询运行中（每 15 秒检查任务结束并推送）'
+      : '运行状态 · 后台轮询未运行（保存并勾选「启用快速通道」后自动拉起）';
+    // 推送日志卡
+    const lines = (r.push_log||[]);
+    const line = (k,v) => v ? `✅ ${k}: ${v}` : `⬜ ${k}: 未填写`;
+    const mask = s => s && !s.startsWith('**') ? s.slice(0,4)+'****'+s.slice(-4) : s;
+    $('wc-summary').textContent = [
+      ...(lines.length ? lines : ['（暂无推送记录；发送测试消息、任务结束推送、手机指令回复都会记在这里）']),
+      '',
+      '―――― 当前配置（存于 /data/wecom.json，重启不丢）――――',
+      line('启用', c.enabled ? '开' : ''),
+      line('企业ID', c.corpid),
+      line('AgentID', c.agentid || ''),
+      line('Secret', c.secret ? mask(c.secret) : ''),
+      line('Token', c.token),
+      line('EncodingAESKey', c.aes_key ? mask(c.aes_key) : ''),
+      line('API 代理(服务器地址)', c.proxy_base || (c.enabled ? '(直连企微)' : '')),
+      line('回调(Lucky)', c.cb_host ? `https://${c.cb_host}:${c.cb_port||''}/wecom/callback` : ''),
+      `任务结束推送: ${c.notify!==false ? '开启' : '关闭'}`,
+    ].join('\n');
+  }catch(e){
+    const s = $('wc-summary'); if(s) s.textContent = '（配置读取失败: '+e.message+'）';
+  }
+}
+async function wcSave(){
+  try{
+    const srv = $('wc-server').value.trim().replace(/\/+$/,'');
+    const r = await api('/api/wecom/config', {
+      enabled: $('wc-enabled').checked,
+      notify: $('wc-notify').value==='1',
+      corpid: $('wc-corpid').value.trim(),
+      agentid: +$('wc-agentid').value || 0,
+      secret: $('wc-secret').value.trim(),
+      token: $('wc-token').value.trim(),
+      aes_key: $('wc-aeskey').value.trim(),
+      // 2026-11-25：照原样保存，不再自动拼 /qyapi——nginx 微信代理(/cgi-bin)
+      // 和 wecom_relay.py(/qyapi) 两种中转都能直接填
+      proxy_base: srv,
+      cb_host: $('wc-cbhost').value.trim(),
+      cb_port: +$('wc-cbport').value || 0,
+      quick: true});
+    toast(r.msg||'已保存'); loadWecom();
+  }catch(e){ toast('保存失败: '+e.message); }
+}
+async function wcTest(){
+  const st = $('wc-status'); st.textContent = '发送中…';
+  try{
+    const r = await api('/api/wecom/test', {});
+    st.innerHTML = '<span style="color:var(--green)">✅ '+escapeHtml(r.msg)+'</span>';
+  }catch(e){ st.innerHTML = '<span style="color:var(--red)">❌ '+escapeHtml(e.message)+'</span>'; }
+}
+async function wcMenuCreate(){
+  const st = $('wc-status'); st.textContent = '创建菜单中…';
+  try{
+    const r = await api('/api/wecom/menu-create', {});
+    st.innerHTML = '<span style="color:var(--green)">✅ '+escapeHtml(r.msg)+'</span>';
+  }catch(e){ st.innerHTML = '<span style="color:var(--red)">❌ '+escapeHtml(e.message)+'</span>'; }
+}
+async function wcStatusPush(){
+  const st = $('wc-status'); st.textContent = '检测并推送中…';
+  try{
+    const r = await api('/api/wecom/status-push', {});
+    st.innerHTML = '<span style="color:var(--green)">✅ '+escapeHtml(r.msg)+'</span>';
+  }catch(e){ st.innerHTML = '<span style="color:var(--red)">❌ '+escapeHtml(e.message)+'</span>'; }
+}
+async function uploadSheet(inp){
+  const f = inp.files[0]; if(!f) return;
+  try{
+    const r = await fetch('/api/upload/sheet?name='+encodeURIComponent(f.name),
+                          {method:'POST', body:f});
+    if(!r.ok){ const e = await r.json().catch(()=>({detail:'上传失败'}));
+      throw new Error(e.detail || '上传失败'); }
+    const j = await r.json();
+    toast('选品表已上传: ' + j.saved_to); loadSettings();
+  }catch(e){ toast(e.message); }
+  inp.value = '';
+}
+
+/* ============ 目录浏览器 ============ */
+let ppTarget=null, ppPickFile=false, ppPath='/';
+async function pickPath(id, pickFile=false){
+  ppTarget=id; ppPickFile=pickFile; ppPath='/';
+  $('pathpick').style.display='block'; ppRender();
+}
+function ppClose(){ $('pathpick').style.display='none'; }
+function ppJoin(n){ return ppPath.replace(/\/+$/,'') + '/' + n; }
+async function ppRender(){
+  try{
+    const r = await fetch('/api/browse?path='+encodeURIComponent(ppPath));
+    const j = await r.json();
+    if(!j.ok){ $('pp-cur').textContent = j.path + '  (无法访问: '+j.error+')';
+      $('pp-list').innerHTML=''; return; }
+    ppPath = j.path; $('pp-cur').textContent = ppPath;
+    const el = $('pp-list'); el.innerHTML='';
+    const add=(name, cb)=>{ const d=document.createElement('div');
+      d.style.cssText='padding:6px 10px;cursor:pointer;border-bottom:1px solid var(--line);font-size:13px';
+      d.textContent=name; d.onclick=cb; el.appendChild(d); };
+    j.dirs.forEach(n=> add('📁 '+n, ()=>{ ppPath = ppJoin(n); ppRender(); }));
+    if(ppPickFile) j.files.forEach(n=> add('📄 '+n, ()=>{
+      $(ppTarget).value = ppJoin(n); ppClose(); }));
+    if(!j.dirs.length && !(ppPickFile && j.files.length))
+      el.innerHTML = '<div style="padding:10px;color:var(--sub);font-size:12px">（空目录）</div>';
+  }catch(e){ $('pp-cur').textContent = '加载失败: '+e.message; }
+}
+function ppUp(){
+  if(ppPath === '/') return ppClose();
+  ppPath = ppPath.replace(/\/+$/,'').split('/').slice(0,-1).join('/') || '/';
+  ppRender();
+}
+function ppChoose(){
+  $(ppTarget).value = ppPickFile ? ppJoin('选品结果.xlsx') : ppPath;
+  ppClose();
+}
+
+/* ============ 状态轮询 ============ */
+async function pollTasks(){
+  try{
+    const t = await api('/api/tasks');
+    const xp = t['xuanpin'];
+    // gen-copy(文案生成)属于源素材获取页：不计入发布页的运行状态
+    let dmRun_ = null;
+    for(const k in t) if(k.startsWith('dymatrix_') && t[k].running && k!=='dymatrix_gen-copy') dmRun_ = k;
+    const copyRun = t['dymatrix_gen-copy'] && t['dymatrix_gen-copy'].running;
+    $('dot-xp').className = 'dot ' + ((xp && xp.running) || copyRun ? 'on':'off');
+    $('dot-dm').className = 'dot ' + (dmRun_ ? 'on':'off');
+    const st = o => o ? (o.running ? '运行中… (开始于 '+new Date(o.started*1000).toLocaleTimeString()+')'
+                    : ('已结束，退出码 '+o.rc)) : '空闲';
+    $('xp-status').textContent = '状态: '+st(xp);
+    // 状态徽章（源素材获取页头：采集或文案生成任一在跑都算运行中）
+    const ov = $('ov-state');
+    if(ov){
+      const run = (xp && xp.running) || copyRun;
+      ov.textContent = run ? '运行中…' : xp ? '已结束' : '空闲';
+      ov.style.color = run ? '#6d5cf6' : (xp ? '#b25e00' : '#6d5cf6');
+    }
+    // 状态徽章（发布页）
+    const ovd = $('ov-dm');
+    if(ovd){
+      ovd.textContent = dmRun_ ? '运行中…' : '';
+      for(const k in t){ if(k.startsWith('dymatrix_') && !t[k].running && ovd.textContent===''){
+        if(t[k].rc!==null){ ovd.textContent='已结束'; ovd.style.color='#b25e00'; } } }
+      if(!ovd.textContent){ ovd.textContent='空闲'; }
+      if(dmRun_){ ovd.style.color='#6d5cf6'; }
+    }
+    if(curPage==='pool' && !(xp&&xp.running)) loadProducts();
+  }catch(e){}
+}
+buildTabs();
+setInterval(pollTasks, 3000); setInterval(pollLogs, 2500);
+setInterval(loadLoginStatus, 15000);   // 扫码登录后站点状态自动刷新
+pollTasks(); pollLogs(); loadProducts(); loadCx(); loadAccChecks();
+loadLoginStatus(); syncParamView();
+</script>
+</body>
+</html>

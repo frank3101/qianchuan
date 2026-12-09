@@ -1,0 +1,13 @@
+playwright==1.63.0
+requests
+urllib3
+openpyxl
+xlrd
+opencv-python-headless
+numpy
+imageio-ffmpeg
+fastapi
+uvicorn[standard]
+pydantic
+zhconv
+pycryptodome
