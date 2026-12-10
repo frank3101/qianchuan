@@ -1202,11 +1202,22 @@ async function ciImport(){
 }
 /* ---- 网页 AI 自动批量生成文案（DeepSeek / 豆包）---- */
 async function aiCopyAction(action){
+  // 生成前先查缺文案数：为 0 时直接提示，避免"点了没反应"的困惑
+  if(action === 'run'){
+    try{
+      const st = await api('/api/ai-copy/status');
+      window._aiMissing = st ? st.missing_products : '';
+      if(st && st.missing_products === 0){
+        toast('✅ 文案已全部生成（' + (st.have_copy||0) + '/' + (st.total_products||0) + '），无需再生成');
+        return;
+      }
+    }catch(e){ /* 查询失败则继续走原流程，不阻断生成 */ }
+  }
   const tip = action === 'login'
     ? '将打开 AI 网页登录页并保持浏览器不关闭。请在 noVNC 远程桌面里扫码登录 DeepSeek/豆包，扫码成功后会自动保存登录态并关闭（最多等 5 分钟）。'
     : (action === 'dry-run'
       ? '只生成指令预览，不打开网页、不入库。'
-      : '将自动打开网页 AI → 一次性问完全部缺文案商品 → 抓回回复自动入库。首次需先扫码登录。确定开始？');
+      : '将自动打开网页 AI → 一次性问完 ' + (window._aiMissing||'') + ' 个缺文案商品 → 抓回回复自动入库。首次需先扫码登录。确定开始？');
   if(action === 'run' && !confirm(tip)) return;
   try{
     await api('/api/ai-copy', {action: action});

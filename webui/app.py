@@ -1156,6 +1156,8 @@ def ai_copy_status():
     prof = os.path.join(DATA, "xuanpin", "ai-chrome-profile")
     # 数缺文案商品（复用 copy_lib + 商品池，容错）
     missing = 0
+    total = 0
+    have = 0
     try:
         sys.path.insert(0, DM_DIR)
         import app_settings as _dset
@@ -1169,14 +1171,18 @@ def ai_copy_status():
             pids = {d for d in os.listdir(root)
                     if d.isdigit() and os.path.isdir(os.path.join(root, d))}
         pids.update(stat.keys())
+        total = len(pids)
         missing = sum(1 for p in pids if stat.get(p, (0, 0))[0] <= 0)
+        have = total - missing
     except Exception:
         pass
     return {"ok": True, "provider": provider,
             "provider_name": "DeepSeek" if provider == "deepseek" else "豆包",
             "auto": (s.get("ai_web_auto") or "0") == "1",
             "profile_exists": os.path.isdir(prof),
-            "missing_products": missing}
+            "missing_products": missing,
+            "total_products": total,
+            "have_copy": have}
 
 
 # ---- 账号固定模板特效：素材段预生成（商品维度）----
