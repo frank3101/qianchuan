@@ -56,6 +56,10 @@ _DEFAULT_PATHS = {
     "xp_autoclean": "1",
     # 自动清理阈值: 原始视频数<=此值的商品也清理(默认3)
     "xp_shell_max_videos": "3",
+    # 网页版 AI 自动批量生成文案: deepseek / doubao
+    "ai_web_provider": "deepseek",
+    # 采集完成后是否自动跑网页 AI 生成文案: 1=开 0=关(默认关)
+    "ai_web_auto": "0",
 }
 
 
@@ -76,7 +80,9 @@ def _path_env():
     return {"XP_XLSX": s["xp_xlsx"], "XP_OUT_ROOT": s["xp_out_root"],
             "XP_API_KEY": (s.get("xp_api_key") or "").strip(),
             "XP_AUTOCLEAN": (s.get("xp_autoclean") or "1").strip(),
-            "XP_SHELL_MAX_VIDEOS": (s.get("xp_shell_max_videos") or "3").strip()}
+            "XP_SHELL_MAX_VIDEOS": (s.get("xp_shell_max_videos") or "3").strip(),
+            "AI_WEB_PROVIDER": (s.get("ai_web_provider") or "deepseek").strip(),
+            "AI_WEB_AUTO": (s.get("ai_web_auto") or "0").strip()}
 
 
 app = FastAPI(title="抖音选品-发布流水线控制台")
@@ -259,6 +265,8 @@ class SettingsReq(BaseModel):
     xp_api_key: str = ""
     xp_autoclean: str = "1"
     xp_shell_max_videos: str = "3"
+    ai_web_provider: str = ""
+    ai_web_auto: str = ""
     # 发布后是否暂停千川计划: None=本次不改动(兼容旧前端/未重启场景)
     flow_auto_pause: Optional[bool] = None
 
@@ -301,13 +309,21 @@ def save_settings(r: SettingsReq):
     smv = getattr(r, "xp_shell_max_videos", "3").strip()
     if smv.isdigit() and 0 <= int(smv) <= 99:
         s["xp_shell_max_videos"] = smv
+    # 网页 AI 文案：平台白名单 + 自动开关
+    awp = getattr(r, "ai_web_provider", "").strip()
+    if awp in ("deepseek", "doubao"):
+        s["ai_web_provider"] = awp
+    awa = getattr(r, "ai_web_auto", "").strip()
+    if awa in ("0", "1"):
+        s["ai_web_auto"] = awa
     for k in ("xp_xlsx", "xp_out_root", "xp_music", "xp_templates"):
         v = getattr(r, k, "").strip()
         if v:
             s[k] = v
     # 确保目录存在(选品表只建父目录; 卡密/开关/阈值跳过)
     for k, v in s.items():
-        if k in ("xp_api_key", "xp_autoclean", "xp_shell_max_videos"):
+        if k in ("xp_api_key", "xp_autoclean", "xp_shell_max_videos",
+                 "ai_web_provider", "ai_web_auto"):
             continue
         try:
             if k == "xp_xlsx":
@@ -1093,6 +1109,60 @@ def dymatrix_copy_import_bulk(r: CopyImportBulkReq):
     cfg = app_settings.load_config()
     return batch_copy.import_pasted_bulk(
         cfg, pids, r.titles, r.text, dry_run=r.dry_run)
+
+
+# ---- 网页版 AI 自动批量生成文案（DeepSeek / 豆包）----
+class AiCopyReq(BaseModel):
+    action: str = "run"          # run / login / dry-run
+    provider: str = ""           # 留空=用设置里的
+
+
+@app.post("/api/ai-copy")
+def ai_copy(r: AiCopyReq):
+    """后台启动网页 AI 文案任务（打开网页→发指令→抓回复→自动入库）。
+    action=login 只打开登录页供 noVNC 扫码；dry-run 只返回指令预览。"""
+    py = sys.executable
+    cmd = [py, "ai_copy_web.py"]
+    action = (r.action or "run").strip()
+    if action == "login":
+        cmd.append("--login")
+    elif action == "dry-run":
+        cmd.append("--dry-run")
+    if (r.provider or "").strip():
+        cmd += ["--provider", r.provider.strip()]
+    env = dict(_path_env())
+    return _spawn("ai_copy_web", cmd, XP_DIR, env_extra=env)
+
+
+@app.get("/api/ai-copy/status")
+def ai_copy_status():
+    """配置状态 + 缺文案商品数；登录态需实际开浏览器才能精确判断，这里给 profile 状态。"""
+    s = _load_settings()
+    provider = (s.get("ai_web_provider") or "deepseek").strip()
+    prof = os.path.join(DATA, "xuanpin", "ai-chrome-profile")
+    # 数缺文案商品（复用 copy_lib + 商品池，容错）
+    missing = 0
+    try:
+        sys.path.insert(0, DM_DIR)
+        import app_settings as _dset
+        import copy_lib as _cl
+        import product_meta as _pm
+        cfg = _dset.load_config()
+        stat = _cl.stats(cfg)
+        root = cfg.get("assets_root") or ""
+        pids = set()
+        if root and os.path.isdir(root):
+            pids = {d for d in os.listdir(root)
+                    if d.isdigit() and os.path.isdir(os.path.join(root, d))}
+        pids.update(stat.keys())
+        missing = sum(1 for p in pids if stat.get(p, (0, 0))[0] <= 0)
+    except Exception:
+        pass
+    return {"ok": True, "provider": provider,
+            "provider_name": "DeepSeek" if provider == "deepseek" else "豆包",
+            "auto": (s.get("ai_web_auto") or "0") == "1",
+            "profile_exists": os.path.isdir(prof),
+            "missing_products": missing}
 
 
 # ---- 账号固定模板特效：素材段预生成（商品维度）----

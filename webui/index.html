@@ -428,6 +428,7 @@
           <button class="btn g" onclick="genCopy(false)" title="缺的补上">📝 生成文案</button>
           <button class="btn o" onclick="genCopy(true)">📝 全部重新生成</button>
           <button class="btn b" onclick="openCopyImport()" title="全部商品一次性问网页 AI，整段粘贴后自动按序号绑定入库">📋 批量粘贴文案</button>
+          <button class="btn o" onclick="aiCopyAction('run')" title="自动打开 DeepSeek/豆包，一次性问完全部商品并抓回文案入库">🤖 网页AI生成</button>
           <button class="btn gray" onclick="listCopies()">查看文案库</button>
         </div>
       </div>
@@ -704,6 +705,22 @@
       <div class="pillrow" style="margin-top:4px">
         <span class="pill"><input type="checkbox" id="st-pause-plan" style="vertical-align:middle"> 发布后暂停计划</span>
         <span class="desc" id="st-pause-plan-hint" style="margin-left:8px"></span>
+      </div>
+      <label class="top" style="margin-top:12px">🤖 网页 AI 批量生成文案（采集完自动打开 DeepSeek/豆包，一次性问完全部商品，自动抓回复入库）</label>
+      <div class="pillrow" style="margin-top:4px">
+        <span class="pill">平台：
+          <select id="st-ai-provider" style="padding:2px 6px">
+            <option value="deepseek">DeepSeek</option>
+            <option value="doubao">豆包</option>
+          </select>
+        </span>
+        <span class="pill" style="margin-left:6px"><input type="checkbox" id="st-ai-auto" style="vertical-align:middle"> 采集完成后自动生成</span>
+        <span class="desc" id="st-ai-hint" style="margin-left:8px"></span>
+      </div>
+      <div class="pillrow" style="margin-top:6px">
+        <button class="btn gray" onclick="aiCopyAction('login')" style="margin:0;padding:4px 12px;font-size:12px">🔑 扫码登录 AI</button>
+        <button class="btn gray" onclick="aiCopyStatus()" style="margin:0;padding:4px 12px;font-size:12px">状态检测</button>
+        <span class="desc" id="ai-status-hint" style="margin-left:8px"></span>
       </div>
       <label class="top" style="margin-top:12px">🚫 违规词管理（一行一个词，自动去空格/符号/繁简匹配；保存后下次采集生效）</label>
       <div class="desc" id="w-live-dir" style="margin:2px 0 6px"></div>
@@ -1175,6 +1192,35 @@ async function ciImport(){
     toast(`✅ 已批量导入 ${r.ok} 条文案，写入 ${r.matched} 个商品`);
     $('cidlg').style.display = 'none';
   }catch(e){ toast('导入失败：' + e.message); }
+}
+/* ---- 网页 AI 自动批量生成文案（DeepSeek / 豆包）---- */
+async function aiCopyAction(action){
+  const tip = action === 'login'
+    ? '将打开 AI 网页登录页。请在 noVNC 远程桌面里扫码登录 DeepSeek/豆包，登录后本窗口会停住，直接关掉即可，下次自动复用登录态。'
+    : (action === 'dry-run'
+      ? '只生成指令预览，不打开网页、不入库。'
+      : '将自动打开网页 AI → 一次性问完全部缺文案商品 → 抓回回复自动入库。首次需先扫码登录。确定开始？');
+  if(action === 'run' && !confirm(tip)) return;
+  try{
+    await api('/api/ai-copy', {action: action});
+    if(action === 'login'){
+      toast('已发出登录指令 → 去 noVNC 远程桌面扫码');
+      setTimeout(aiCopyStatus, 3000);
+    }else if(action === 'dry-run'){
+      toast('已提交，指令预览在运行日志里查看');
+    }else{
+      toast('🤖 已启动网页 AI 文案任务，进度见运行日志');
+    }
+  }catch(e){ toast('启动失败: '+e.message); }
+}
+async function aiCopyStatus(){
+  try{
+    const j = await api('/api/ai-copy/status');
+    const el = $('ai-status-hint');
+    if(el) el.textContent = `平台:${j.provider_name} | 自动:${j.auto?'开':'关'} | 登录环境:${j.profile_exists?'已初始化':'未登录(需先扫码)'} | 缺文案:${j.missing_products}个`;
+    if(!j.profile_exists) toast('尚未登录：点「扫码登录 AI」后在 noVNC 里扫码');
+    else toast(`平台 ${j.provider_name}，缺文案商品 ${j.missing_products} 个`);
+  }catch(e){ toast('状态检测失败: '+e.message); }
 }
 async function genTplSegments(){
   const sel = [...poolSelSet];
@@ -1985,6 +2031,14 @@ async function loadSettings(){
     $('st-pause-plan-hint').textContent = !pauseReady
       ? '（需重启 webui 后可设置）'
       : (s.flow_auto_pause ? '（当前：发完计划后暂停）' : '（当前：发完计划不暂停，计划正常投放）');
+    const aiReady = (s.ai_web_provider !== undefined);
+    $('st-ai-provider').disabled = !aiReady;
+    $('st-ai-auto').disabled = !aiReady;
+    $('st-ai-provider').value = s.ai_web_provider || 'deepseek';
+    $('st-ai-auto').checked = (s.ai_web_auto === '1');
+    $('st-ai-hint').textContent = !aiReady
+      ? '（需重启 webui 后可设置）'
+      : (s.ai_web_auto === '1' ? '（采集完成后自动问 AI 生成文案）' : '（采集后不自动，可手动点「网页AI生成」）');
     $('st-apikey-hint').textContent = !keyReady
       ? '⚠️ 后端尚未更新：请重启 webui 服务后可在此改卡密（重启不影响容器/浏览器配置）'
       : (s.xp_api_key_set ? ('当前卡密: ' + (s.xp_api_key_masked || '已设置') + '（留空保持不变）') : '当前未设置卡密（将用内置兜底值）');
@@ -2010,6 +2064,8 @@ async function saveSettings(){
       xp_api_key: $('st-apikey').value.trim(),
       xp_autoclean: $('st-autoclean').checked ? '1' : '0',
       xp_shell_max_videos: $('st-shell-max').value.trim(),
+      ai_web_provider: $('st-ai-provider').value,
+      ai_web_auto: $('st-ai-auto').checked ? '1' : '0',
       flow_auto_pause: $('st-pause-plan').checked});
     toast('已保存' + (r.warn ? '（注意: '+r.warn+'）' : '') + ' · 设置在下次发布/采集任务生效');
     loadSettings(); loadProducts();

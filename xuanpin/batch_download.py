@@ -196,6 +196,30 @@ def _maybe_autoclean():
         log(f"  ! 自动清理失败(不影响采集结果): {e}")
 
 
+def _maybe_ai_copy():
+    """采集收尾钩子: 设置里开了(AI_WEB_AUTO=1)且本进程未触发过,
+    就自动跑网页版 AI 批量生成文案(DeepSeek/豆包)。只触发一次, 失败不影响采集结果。"""
+    if os.environ.get("AI_WEB_AUTO", "0") != "1":
+        return
+    # 递归续跑的子进程用 XP_DRAIN 传递; 只在最终轮(本进程)触发, 避免多轮重复
+    try:
+        if int(os.environ.get("XP_DRAIN", "0") or 0) > 0:
+            return
+    except Exception:
+        pass
+    log("=" * 66)
+    log("🤖 采集完成 -> 自动打开网页 AI 批量生成文案（可在面板关闭此自动步骤）")
+    try:
+        import subprocess as _sp
+        env = os.environ.copy()
+        env["AI_WEB_TRIGGERED"] = "1"      # 标记: 防止 ai_copy_web 反向再触发采集
+        rc = _sp.call([sys.executable, os.path.join(HERE, "ai_copy_web.py")],
+                      cwd=HERE, env=env)
+        log(f"   网页 AI 文案任务结束(退出码 {rc})")
+    except Exception as e:
+        log(f"  ! 网页 AI 文案自动任务失败(不影响采集结果): {e}")
+
+
 # ============ 解析失败企业微信告警 ============
 PARSE_ALERT = {"streak": 0, "sent": False}   # 连续解析失败计数 / 每轮任务只推送一次
 
@@ -1562,6 +1586,7 @@ def main():
             if remain == 0:
                 log("✅ 选品车已清空, 全部素材下载完毕")
         _maybe_autoclean()
+        _maybe_ai_copy()   # 采集完成 -> 自动打开网页 AI 批量生成文案(AI_WEB_AUTO=1 时)
         return 0
 
 

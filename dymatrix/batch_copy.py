@@ -109,6 +109,27 @@ def _parse_pasted_line(line):
     return {"title": title, "desc": "", "tag_seeds": seeds, "engine": "manual"}
 
 
+def _is_chatter(line):
+    """识别网页 AI 爱加的前言/客套话（非文案），避免被当成某商品的补充说明。
+    只过滤「无话题 + 命中明显客套模式」的短句，正常文案不含这些模式。"""
+    s = (line or "").strip()
+    if not s:
+        return True
+    # 带话题的基本都是真文案，直接放行
+    if "#" in s or "＃" in s:
+        return False
+    chatter = (
+        r"^(好的|没问题|当然|以下是|下面是|这是|根据|您的|为你|为您)",
+        r"(希望.*(有帮助|喜欢|满意)|如果.*(需要|还有)|欢迎.*(继续|补充)|"
+        r"以上|祝|谢谢|仅供参考|希望能帮|对您有帮助|对您有用)",
+        r"^(文案|标题)[:：]?\s*$",
+    )
+    for pat in chatter:
+        if _re.search(pat, s):
+            return True
+    return False
+
+
 def import_pasted_bulk(cfg, pids, titles, text, dry_run=False):
     """纯批量粘贴导入：把整段网页 AI 文案按顺序/锚点绑定到商品清单。
 
@@ -139,6 +160,9 @@ def import_pasted_bulk(cfg, pids, titles, text, dry_run=False):
             continue
         if line in ("---", "———", "==="):
             current = None
+            continue
+        # 过滤 AI 前言/客套话（避免"希望对您有帮助"被当成某商品的第N条文案）
+        if _is_chatter(line):
             continue
 
         pid = None
