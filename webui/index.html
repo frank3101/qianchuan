@@ -722,6 +722,13 @@
         <button class="btn gray" onclick="aiCopyStatus()" style="margin:0;padding:4px 12px;font-size:12px">状态检测</button>
         <span class="desc" id="ai-status-hint" style="margin-left:8px"></span>
       </div>
+      <label class="top" style="margin-top:12px">💤 空闲自动关闭浏览器（容器闲置、无任务、无人远程操作时关掉所有 Chrome，省 NAS 内存；登录态不会丢）</label>
+      <div class="pillrow" style="margin-top:4px">
+        <span class="pill"><input type="checkbox" id="st-idle-close" onchange="updateIdleHint()" style="vertical-align:middle"> 开启空闲自动关闭</span>
+        <span class="pill" style="margin-left:6px">闲置 <input type="number" id="st-idle-min" min="1" max="120" value="10" oninput="updateIdleHint()" style="width:52px;padding:2px 4px"> 分钟后关闭</span>
+        <button class="btn gray" onclick="idleCloseNow()" style="margin-left:6px;padding:4px 12px;font-size:12px">关闭当前浏览器</button>
+        <span class="desc" id="st-idle-hint" style="margin-left:8px"></span>
+      </div>
       <label class="top" style="margin-top:12px">🚫 违规词管理（一行一个词，自动去空格/符号/繁简匹配；保存后下次采集生效）</label>
       <div class="desc" id="w-live-dir" style="margin:2px 0 6px"></div>
       <div style="display:flex; gap:10px; flex-wrap:wrap">
@@ -2039,6 +2046,14 @@ async function loadSettings(){
     $('st-ai-hint').textContent = !aiReady
       ? '（需重启 webui 后可设置）'
       : (s.ai_web_auto === '1' ? '（采集完成后自动问 AI 生成文案）' : '（采集后不自动，可手动点「网页AI生成」）');
+    const idleReady = (s.idle_close_browser !== undefined);  // 后端是否已支持(需重启 webui)
+    $('st-idle-close').disabled = !idleReady;
+    $('st-idle-min').disabled = !idleReady;
+    $('st-idle-close').checked = (s.idle_close_browser !== '0');
+    $('st-idle-min').value = s.idle_close_minutes || '10';
+    $('st-idle-hint').textContent = !idleReady
+      ? '（需重启 webui 后可设置）'
+      : ($('st-idle-close').checked ? `（无操作 ${$('st-idle-min').value} 分钟后自动关，登录态保留）` : '（已关闭）');
     $('st-apikey-hint').textContent = !keyReady
       ? '⚠️ 后端尚未更新：请重启 webui 服务后可在此改卡密（重启不影响容器/浏览器配置）'
       : (s.xp_api_key_set ? ('当前卡密: ' + (s.xp_api_key_masked || '已设置') + '（留空保持不变）') : '当前未设置卡密（将用内置兜底值）');
@@ -2066,11 +2081,53 @@ async function saveSettings(){
       xp_shell_max_videos: $('st-shell-max').value.trim(),
       ai_web_provider: $('st-ai-provider').value,
       ai_web_auto: $('st-ai-auto').checked ? '1' : '0',
+      idle_close_browser: $('st-idle-close').checked ? '1' : '0',
+      idle_close_minutes: $('st-idle-min').value.trim(),
       flow_auto_pause: $('st-pause-plan').checked});
     toast('已保存' + (r.warn ? '（注意: '+r.warn+'）' : '') + ' · 设置在下次发布/采集任务生效');
     loadSettings(); loadProducts();
   }catch(e){ toast(e.message); }
 }
+/* ============ 空闲自动关闭浏览器 ============ */
+function updateIdleHint(){
+  const el = $('st-idle-hint'); if(!el) return;
+  el.textContent = $('st-idle-close').checked
+    ? `（无操作 ${$('st-idle-min').value || '10'} 分钟后自动关，登录态保留）` : '（已关闭）';
+}
+async function idleCloseNow(){
+  try{
+    const r = await api('/api/idle/close-now', {});
+    toast(r.msg || '已发送关闭指令');
+  }catch(e){ toast('关闭失败: '+e.message); }
+}
+// 真实交互心跳：鼠标/键盘/滚动/点击都算"有人在"，节流 30 秒上报一次，
+// 让后端空闲计时续期。前端的自动轮询不在此列（后端白名单已排除）。
+let _idlePingAt = 0;
+function _userActive(){
+  const now = Date.now();
+  if(now - _idlePingAt < 30000) return;   // 30 秒节流
+  _idlePingAt = now;
+  fetch('/api/activity', {method:'POST', keepalive:true}).catch(()=>{});
+}
+['mousemove','mousedown','keydown','wheel','touchstart'].forEach(ev=>{
+  window.addEventListener(ev, _userActive, {passive:true});
+});
+// 空闲状态：设置页打开时每 20 秒刷新一次提示（距自动关闭还有多久）
+async function refreshIdleStatus(){
+  try{
+    const s = await api('/api/idle/status');
+    const el = $('st-idle-hint');
+    if(el && $('st-idle-close') && $('st-idle-close').checked){
+      if(!s.enabled){ el.textContent = '（后端未开启或需重启 webui）'; return; }
+      const busy = s.task_running ? '（有任务在跑，暂不关闭）'
+        : s.novnc_active ? '（检测到远程桌面连接，暂不关闭）' : '';
+      const mm = Math.floor(s.remaining_seconds/60), ss = s.remaining_seconds%60;
+      el.textContent = busy || `（距自动关闭还有 ${mm}分${String(ss).padStart(2,'0')}秒 · 当前 ${s.chrome_count} 个浏览器）`;
+    }
+  }catch(e){}
+}
+setInterval(refreshIdleStatus, 20000);
+
 /* ============ 违规词管理 ============ */
 async function loadWords(){
   try{

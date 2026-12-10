@@ -60,6 +60,10 @@ _DEFAULT_PATHS = {
     "ai_web_provider": "deepseek",
     # 采集完成后是否自动跑网页 AI 生成文案: 1=开 0=关(默认关)
     "ai_web_auto": "0",
+    # 空闲自动关闭所有浏览器(省 NAS 内存): 1=开 0=关
+    "idle_close_browser": "1",
+    # 空闲多久(分钟,无任何真实操作且无任务在跑)才关浏览器: 1~120
+    "idle_close_minutes": "10",
 }
 
 
@@ -267,6 +271,8 @@ class SettingsReq(BaseModel):
     xp_shell_max_videos: str = "3"
     ai_web_provider: str = ""
     ai_web_auto: str = ""
+    idle_close_browser: str = ""
+    idle_close_minutes: str = ""
     # 发布后是否暂停千川计划: None=本次不改动(兼容旧前端/未重启场景)
     flow_auto_pause: Optional[bool] = None
 
@@ -316,6 +322,13 @@ def save_settings(r: SettingsReq):
     awa = getattr(r, "ai_web_auto", "").strip()
     if awa in ("0", "1"):
         s["ai_web_auto"] = awa
+    # 空闲自动关闭浏览器: 开关 + 分钟数(1~120, 非法沿用旧值)
+    icb = getattr(r, "idle_close_browser", "").strip()
+    if icb in ("0", "1"):
+        s["idle_close_browser"] = icb
+    icm = getattr(r, "idle_close_minutes", "").strip()
+    if icm.isdigit() and 1 <= int(icm) <= 120:
+        s["idle_close_minutes"] = icm
     for k in ("xp_xlsx", "xp_out_root", "xp_music", "xp_templates"):
         v = getattr(r, k, "").strip()
         if v:
@@ -323,7 +336,8 @@ def save_settings(r: SettingsReq):
     # 确保目录存在(选品表只建父目录; 卡密/开关/阈值跳过)
     for k, v in s.items():
         if k in ("xp_api_key", "xp_autoclean", "xp_shell_max_videos",
-                 "ai_web_provider", "ai_web_auto"):
+                 "ai_web_provider", "ai_web_auto",
+                 "idle_close_browser", "idle_close_minutes"):
             continue
         try:
             if k == "xp_xlsx":
@@ -2027,3 +2041,215 @@ try:
         _wecom.start_monitor(sys.modules[__name__])
 except Exception as _e:
     print("[wecom] monitor 启动失败:", _e)
+
+
+# ================================================================ 空闲自动关闭浏览器
+# 目的：容器内所有任务都没在跑、且超过设定时长没有任何"真实操作"、并且没人连着
+# noVNC 远程桌面时，关掉所有 Chrome 进程，避免长期占用 NAS 内存。
+# 登录态保存在各 profile 的 Cookies 里（持久化到 /data），关浏览器不会丢登录。
+_IDLE_LOCK = threading.Lock()
+_LAST_ACTIVITY = time.time()          # 最后一次真实操作时间(模块加载时刻起算)
+_LAST_BROWSER_CLOSE = 0               # 上次自动关闭的时间戳
+_POLL_PREFIXES = (                    # 这些 GET 是前端自动轮询，不算"操作"
+    "/api/tasks", "/api/logs", "/api/settings",
+    "/api/xuanpin/login_status", "/api/xuanpin/compass-status",
+    "/api/ai-copy/status", "/api/dymatrix/accounts", "/api/dymatrix/daily-checks",
+    "/api/products", "/api/pool", "/api/idle/status",
+)
+
+
+def _touch_activity():
+    global _LAST_ACTIVITY
+    with _IDLE_LOCK:
+        _LAST_ACTIVITY = time.time()
+
+
+@app.middleware("http")
+async def _activity_middleware(request: Request, call_next):
+    """非 GET 请求(启动任务/保存设置/登录/心跳...)都算一次真实操作。
+    GET 里的自动轮询白名单不算，避免前端 3 秒轮询让"空闲"永远不成立。"""
+    try:
+        if request.method != "GET":
+            _touch_activity()
+        else:
+            p = request.url.path
+            if not any(p.startswith(x) for x in _POLL_PREFIXES):
+                _touch_activity()
+    except Exception:
+        pass
+    return await call_next(request)
+
+
+def _any_task_running():
+    with _LOCK:
+        return any(t["proc"].poll() is None for t in TASKS.values())
+
+
+def _pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def _all_chrome_pids():
+    """容器内所有 Chrome 主进程/子进程/崩溃处理器的 PID（读 /proc，不依赖 pgrep）。"""
+    pids = set()
+    me = os.getpid()
+    if not os.path.isdir("/proc"):
+        return pids
+    for name in os.listdir("/proc"):
+        if not name.isdigit():
+            continue
+        pid = int(name)
+        if pid == me:
+            continue
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                raw = f.read().replace(b"\x00", b" ").decode("utf-8", "ignore")
+        except Exception:
+            continue
+        if not raw:
+            continue
+        # 命中 Chrome 可执行文件路径即可（含主进程与 --type= 子进程）
+        if re.search(r"(^|/|\s)(google-chrome(?:-stable)?|chrome|chrome_crashpad_handler)($|[\s-])",
+                     raw, re.I):
+            pids.add(pid)
+    return pids
+
+
+def _chrome_profiles(pids):
+    """从 Chrome 进程命令行里提取所有 --user-data-dir，供关闭后清锁。"""
+    profs = set()
+    for pid in pids:
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                raw = f.read().replace(b"\x00", b" ").decode("utf-8", "ignore")
+        except Exception:
+            continue
+        m = re.search(r"--user-data-dir=([^\s]+)", raw)
+        if m:
+            profs.add(m.group(1))
+    return profs
+
+
+def _novnc_active():
+    """noVNC 是否有活跃客户端：6080(websockify) 入向 ESTABLISHED 或 5901(x11vnc) 连接。"""
+    for fn in ("/proc/net/tcp", "/proc/net/tcp6"):
+        try:
+            with open(fn) as f:
+                lines = f.read().splitlines()[1:]
+        except Exception:
+            continue
+        for line in lines:
+            p = line.split()
+            if len(p) < 4 or p[3] != "01":     # 01 = ESTABLISHED
+                continue
+            try:
+                lp = int(p[1].rsplit(":", 1)[1], 16)
+                rp = int(p[2].rsplit(":", 1)[1], 16)
+            except Exception:
+                continue
+            if lp == 6080 or rp == 5901:
+                return True
+    return False
+
+
+def _close_all_chrome():
+    """优雅关闭所有 Chrome：先 SIGTERM 让 Cookies 落盘，再 SIGKILL 残留，最后清 profile 锁。"""
+    global _LAST_BROWSER_CLOSE
+    pids = _all_chrome_pids()
+    if not pids:
+        return 0
+    profs = _chrome_profiles(pids)
+    for pid in pids:                          # 第一轮：优雅退出
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except Exception:
+            pass
+    deadline = time.time() + 4
+    while time.time() < deadline:             # 最多等 4 秒
+        if not any(_pid_alive(p) for p in pids):
+            break
+        time.sleep(0.3)
+    for pid in pids:                          # 第二轮：强杀残留
+        if _pid_alive(pid):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except Exception:
+                pass
+    time.sleep(0.5)
+    for prof in profs:                        # 清 Singleton 锁，保证下次能启动
+        _clean_singleton(prof)
+    _LAST_BROWSER_CLOSE = time.time()
+    return len(pids)
+
+
+def _idle_watchdog():
+    """常驻守护线程：每 30 秒检查一次空闲条件。"""
+    while True:
+        time.sleep(30)
+        try:
+            s = _load_settings()
+            if (s.get("idle_close_browser") or "1") == "0":
+                continue
+            try:
+                mins = max(1, min(120, int(s.get("idle_close_minutes") or "10")))
+            except ValueError:
+                mins = 10
+            with _IDLE_LOCK:
+                idle_sec = time.time() - _LAST_ACTIVITY
+            if idle_sec < mins * 60:           # 未到空闲阈值
+                continue
+            if _any_task_running():            # 有任务在跑（采集/发布/AI/登录等）
+                continue
+            if _novnc_active():                # 有人连着远程桌面，可能正在扫码/手动操作
+                continue
+            n = _close_all_chrome()
+            if n:
+                print(f"[idle-watchdog] 空闲 {int(idle_sec)}s 无任务无远程操作，"
+                      f"已关闭 {n} 个 Chrome 进程（登录态已保留）")
+        except Exception as e:
+            print("[idle-watchdog] 异常:", repr(e))
+
+
+# 只有 Linux/容器内(/proc 可用)才启动看门狗，避免本地 Windows 误杀桌面 Chrome
+if sys.platform == "linux" and os.path.isdir("/proc"):
+    threading.Thread(target=_idle_watchdog, daemon=True,
+                     name="idle-browser-watchdog").start()
+
+
+@app.post("/api/activity")
+def activity_ping():
+    """前端真实交互(鼠标/键盘)心跳：续期空闲计时。"""
+    _touch_activity()
+    return {"ok": True}
+
+
+@app.get("/api/idle/status")
+def idle_status():
+    s = _load_settings()
+    try:
+        mins = max(1, min(120, int(s.get("idle_close_minutes") or "10")))
+    except ValueError:
+        mins = 10
+    with _IDLE_LOCK:
+        idle_sec = max(0, int(time.time() - _LAST_ACTIVITY))
+    return {"ok": True,
+            "enabled": (s.get("idle_close_browser") or "1") == "1",
+            "minutes": mins,
+            "idle_seconds": idle_sec,
+            "remaining_seconds": max(0, mins * 60 - idle_sec),
+            "task_running": _any_task_running(),
+            "novnc_active": _novnc_active(),
+            "chrome_count": len(_all_chrome_pids()),
+            "last_close": _LAST_BROWSER_CLOSE}
+
+
+@app.post("/api/idle/close-now")
+def idle_close_now():
+    """手动：立即关闭所有浏览器（登录态保留）。"""
+    n = _close_all_chrome()
+    return {"ok": True, "closed": n,
+            "msg": f"已关闭 {n} 个浏览器进程，登录态已保留"}
