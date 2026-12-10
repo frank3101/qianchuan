@@ -1060,6 +1060,26 @@ def dymatrix_run(r: DymatrixReq):
     return _spawn(f"dymatrix_{r.cmd}", cmd, DM_DIR)
 
 
+# ---- 文案：手动粘贴导入（网页版 AI 复制后粘贴入库）----
+class CopyImportReq(BaseModel):
+    pid: str
+    text: str
+
+
+@app.post("/api/dymatrix/copy-import")
+def dymatrix_copy_import(r: CopyImportReq):
+    pid = (r.pid or "").strip()
+    if not pid:
+        raise HTTPException(400, "缺商品ID")
+    if not (r.text or "").strip():
+        raise HTTPException(400, "粘贴内容为空")
+    sys.path.insert(0, DM_DIR)
+    import app_settings
+    import batch_copy
+    cfg = app_settings.load_config()
+    return batch_copy.import_pasted(cfg, pid, r.text)
+
+
 # ---- 账号固定模板特效：素材段预生成（商品维度）----
 @app.post("/api/tpl-fx/segments")
 def tpl_fx_segments(r: DymatrixReq):

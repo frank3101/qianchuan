@@ -427,6 +427,7 @@
         <div class="btns">
           <button class="btn g" onclick="genCopy(false)" title="缺的补上">📝 生成文案</button>
           <button class="btn o" onclick="genCopy(true)">📝 全部重新生成</button>
+          <button class="btn b" onclick="openCopyImport()" title="从豆包/Kimi 等网页 AI 复制文案，粘贴入库">📋 粘贴导入</button>
           <button class="btn gray" onclick="listCopies()">查看文案库</button>
         </div>
       </div>
@@ -742,7 +743,7 @@
         <button class="btn o" onclick="aiTest()">🧪 连通测试</button>
         <span class="status" id="ai-status" style="margin:8px 0 0 8px"></span>
       </div>
-      <p class="desc" style="margin-top:6px">免费方案：到 <b>open.bigmodel.cn</b>（智谱开放平台）注册 → API Keys → 创建 Key，免费模型即可生成文案；填进来保存即可，之后「生成文案」就是 AI 现场创作。</p>
+      <p class="desc" style="margin-top:6px">免费方案：到 <b>open.bigmodel.cn</b>（智谱开放平台）注册并实名 → API Keys → 创建 Key，模型填 <b>glm-4.5-flash</b> 或 <b>glm-4.7-flash</b>（官方永久免费、0 元，效果远好于本地模板）。保存后点「全部重新生成」即可把旧兜底文案覆盖成 AI 现场创作。不想配 Key 也可用「📋 粘贴导入」，从豆包/Kimi 网页版问好文案粘进来。</p>
     </div>
   </div>
 
@@ -860,6 +861,30 @@
         以下为「抖音已发布成功、但千川计划没建成」的商品（与补建任务同一套判定，已扣除忽略/删除项）
       </div>
       <div id="qcd-body">（加载中…）</div>
+    </div>
+  </div>
+
+  <!-- 手动粘贴导入文案弹窗 -->
+  <div id="cidlg" onclick="if(event.target===this)this.style.display='none'" style="display:none;position:fixed;inset:0;background:#0008;z-index:50">
+    <div style="max-width:680px">
+      <b style="font-size:15px">📋 粘贴导入文案</b>
+      <div style="font-size:12px;color:var(--sub);margin:4px 0 10px;line-height:1.6">
+        在豆包 / Kimi / 通义等网页 AI 里问好文案，整段复制粘贴到下面 → 解析入库。<br>
+        发布时按商品取用，所以要先选商品。<b>每行一条文案</b>，可用 <b>#话题</b> 标注（如 <code>#家居好物 #收纳</code>），行首序号会自动去掉。
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px">
+        <span style="font-size:13px;min-width:64px">目标商品</span>
+        <select id="ci-pid" style="flex:1;padding:7px 10px;border:1px solid var(--line);border-radius:8px;font-size:13px">
+          <option value="">（加载中…）</option>
+        </select>
+      </div>
+      <textarea id="ci-text" placeholder="示例：&#10;出门回来第一件事，就是找这个收纳神器 #收纳 #家居好物&#10;② 厨房杂乱？一个置物架全搞定 #厨房好物&#10;这个硅胶铲真的好用，不粘锅还不伤锅 #厨具" style="width:100%;min-height:180px;box-sizing:border-box;padding:10px 12px;border:1px solid var(--line);border-radius:8px;font-size:13px;line-height:1.7;resize:vertical;font-family:inherit"></textarea>
+      <div id="ci-preview" style="font-size:12px;color:var(--sub);margin:8px 0;line-height:1.6;max-height:120px;overflow:auto"></div>
+      <div style="text-align:right">
+        <button class="btn gray" onclick="$('cidlg').style.display='none'">取消</button>
+        <button class="btn o" onclick="ciPreview()">🔍 预览解析</button>
+        <button class="btn b" onclick="ciImport()">📥 导入文案库</button>
+      </div>
     </div>
   </div>
 
@@ -1049,6 +1074,47 @@ async function listCopies(){
     await api('/api/dymatrix/run', {cmd:'copies'});
     switchTab('dymatrix_copies');
   }catch(e){ toast(e.message); }
+}
+
+/* ---- 手动粘贴导入文案 ---- */
+async function openCopyImport(){
+  const sel = $('ci-pid');
+  try{
+    const r = await api('/api/products');
+    const ps = r.products || [];
+    const cur = poolSelSet.size === 1 ? [...poolSelSet][0] : '';
+    sel.innerHTML = '<option value="">（请选择商品）</option>' + ps.map(p=>{
+      const label = (p.title ? (p.title.slice(0,26) + ' · ') : '') + p.pid;
+      return `<option value="${p.pid}" ${p.pid===cur?'selected':''}>${escapeHtml(label)}</option>`;
+    }).join('');
+  }catch(e){
+    sel.innerHTML = '<option value="">（商品加载失败，可手动填）</option>';
+  }
+  $('ci-text').value = '';
+  $('ci-preview').innerHTML = '';
+  $('cidlg').style.display = 'block';
+}
+async function ciPreview(){
+  const text = $('ci-text').value;
+  if(!text.trim()) return toast('请先粘贴文案');
+  const box = $('ci-preview');
+  // 用后端同样的规则粗解析预览（只展示，不入库）
+  const lines = text.split('\n').map(s=>s.trim()).filter(Boolean);
+  box.innerHTML = `<b>预计解析 ${lines.length} 行：</b><br>` + lines.slice(0,12).map((s,i)=>
+    `${i+1}. ${escapeHtml(s.slice(0,60))}`).join('<br>') + (lines.length>12?`<br>…还有 ${lines.length-12} 行`:'');
+}
+async function ciImport(){
+  const pid = $('ci-pid').value.trim();
+  const text = $('ci-text').value;
+  if(!pid) return toast('请选择商品');
+  if(!text.trim()) return toast('请先粘贴文案');
+  try{
+    const r = await api('/api/dymatrix/copy-import', {pid: pid, text: text});
+    const n = r.ok || 0;
+    if(!n) return toast('没解析出有效文案，检查格式（每行一条）');
+    toast(`✅ 已导入 ${n} 条文案到商品 ${pid}`);
+    $('cidlg').style.display = 'none';
+  }catch(e){ toast('导入失败: '+e.message); }
 }
 async function genTplSegments(){
   const sel = [...poolSelSet];

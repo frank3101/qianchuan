@@ -66,6 +66,64 @@ def generate(cfg, pids, per_product=2, cb=None, stop=None, force=False):
     return {"ok": ok, "fail": fail, "skip": skip, "stopped": False}
 
 
+# ---------- 手动粘贴导入文案 ----------
+# 用户在豆包/Kimi 等网页版 AI 问好文案后，整段复制粘贴进来，按商品入库。
+# 解析规则（宽松）：
+#   - 逐行处理；空行忽略；形如「1. 」「① 」「- 」的序号前缀剥掉
+#   - 每行可带 #话题（中英文 # 均可），话题抽到 tag_seeds
+#   - 剩下的正文作为 title（发布用的主标题）
+#   - 也兼容「标题 | 话题」竖线分隔，或「标题：xxx 话题：#a #b」
+#   - 支持用「---」或空行分段；总之能抠出标题就算一条
+import re as _re
+
+
+def _parse_pasted_line(line):
+    """解析一行粘贴文案 -> dict(title, tag_seeds) 或 None"""
+    s = (line or "").strip()
+    if not s or s in ("---", "———"):
+        return None
+    # 剥序号：1. / 1、/ ① / (1) / -  / •
+    s = _re.sub(r"^\s*(?:\d+\s*[.、)）]|[①-⑳]|[（(]\d+[)）]|[-•*])\s*", "", s).strip()
+    if not s:
+        return None
+    # 提取话题（#后面到空白/标点为止，允许中文）
+    seeds = _re.findall(r"[#＃]([^\s#＃,，。;；|]+)", s)
+    seeds = [x.strip() for x in seeds if 2 <= len(x.strip()) <= 8]
+    # 去掉话题部分，剩下当标题
+    title = _re.sub(r"[#＃][^\s#＃,，。;；|]+", " ", s)
+    # 兼容「标题：xxx」「话题：xxx」标签
+    title = _re.sub(r"^\s*(?:标题|文案|标题文案)\s*[:：]\s*", "", title)
+    title = _re.sub(r"\s*(?:话题|标签)\s*[:：].*$", "", title)
+    # 兼容竖线：标题 | #话题#话题
+    if "|" in title:
+        left, right = title.split("|", 1)
+        extra = _re.findall(r"[#＃]([^\s#＃,，。;；|]+)", right)
+        seeds += [x.strip() for x in extra if 2 <= len(x.strip()) <= 8]
+        title = left
+    title = _re.sub(r"\s+", " ", title).strip(" ，,。.、:：-—")
+    if not title:
+        return None
+    # 去重保序
+    seen = set()
+    seeds = [x for x in seeds if not (x in seen or seen.add(x))][:8]
+    return {"title": title, "desc": "", "tag_seeds": seeds, "engine": "manual"}
+
+
+def import_pasted(cfg, pid, text, per_seg=1):
+    """把粘贴文本解析成多条文案存进文案库。返回统计 dict。"""
+    items = []
+    for raw in (text or "").splitlines():
+        one = _parse_pasted_line(raw)
+        if one:
+            items.append(one)
+    ok = 0
+    model = "manual-paste"
+    for it in items:
+        copy_lib.add(cfg, pid, it, model=model)
+        ok += 1
+    return {"ok": ok, "pid": str(pid), "previews": items[:20]}
+
+
 if __name__ == "__main__":
     import app_settings
     import assets
