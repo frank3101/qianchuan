@@ -6,16 +6,15 @@
   · 内容由 AI 依据「商品本身的信息」现场创作，不用固定模板套；
   · 标题要勾人，但**不许出现品牌名、价格、促销词**；
   · 话题给 8 个相关种子词，交给发布页按「播放量」挑最热的 5 个；
-  · 未配置 AI（或调用失败）时才用本地组合引擎兜底，并且会避开重复。
+  · 不设本地模板兜底：AI 未配置/失败直接抛错，由上层跳过该商品，
+    绝不产出模板拼凑的垃圾文案。
 
 对外：
   generate_content(cfg, pid) -> {"title","desc","tag_seeds","engine"}
   generate(cfg, product_title) -> (title, ["#标签"...])   兼容旧调用
 """
-import hashlib
 import json
 import os
-import random
 import re
 import urllib.error
 import urllib.request
@@ -137,29 +136,6 @@ FALLBACK_CAT = {"name": "好物", "unit": "个",
                 "scene": ["日常生活", "家里", "上班", "出门"],
                 "attr": ["实用", "好用", "方便"]}
 
-# 标题/正文句式（仅本地兜底引擎使用；AI 可用时不走这里）
-TITLE_TPL = [
-    "{scene}，我现在只认这个{attr}{name}",
-    "{attr}{name}，{scene}终于不用将就了",
-    "谁懂啊，{scene}真的需要一个{attr}{name}",
-    "{scene}救星，{attr}{name}用了一个月",
-    "别再凑合了，{scene}换个{attr}{name}",
-    "{scene}回来第一件事，就是找这个{attr}{name}",
-    "{attr}{name}，我愿称之为{scene}标准答案",
-    "被{scene}烦到不行，直到遇到这个{attr}{name}",
-]
-DESC_TPL = [
-    "以前{scene}总是将就，现在有它，{attr}这点很看得见，用完顺手一放就行，"
-    "{scene}轻松不少。",
-    "{scene}最怕麻烦，这个东西上手就会用，{attr}又{attr2}，"
-    "用完直接收起来，不用再折腾。",
-    "买之前没抱期待，{scene}用下来发现离不开，{attr}做得比想象中扎实，"
-    "日常用完全够。",
-    "{scene}，它真能解决点问题，{attr}、{attr2}都做到了，"
-    "用一次就明白为什么这么多人推。",
-]
-
-
 # ---------------------------------------------------------------- 清洗
 def clean_title(t):
     t = NOISE.sub(" ", t or "")
@@ -227,7 +203,7 @@ def subject(t):
 
 
 def build_tags(title, n=5):
-    """仅本地兜底用：品类种子取满 n 个"""
+    """从品类知识库给纯标题文案补话题种子（不生成正文，只补 #话题）"""
     cat = pick_cat(title)
     out = []
     for s in cat["seeds"] + FALLBACK_CAT["seeds"]:
@@ -237,27 +213,6 @@ def build_tags(title, n=5):
         if len(out) >= n:
             break
     return out[:n]
-
-
-# ---------------------------------------------------------------- 本地引擎
-def _seed_num(pid, salt=""):
-    h = hashlib.md5(f"{pid}|{salt}".encode()).hexdigest()
-    return int(h[:8], 16)
-
-
-def compose_local(pid, title):
-    """无 AI 时的兜底：按商品属性组合，同商品稳定、不同商品不同"""
-    cat = pick_cat(title)
-    attrs = attrs_of(title, cat)
-    rnd = random.Random(_seed_num(pid))
-    scene = rnd.choice(cat["scene"])
-    tpl = rnd.choice(TITLE_TPL)
-    name = cat["name"]
-    title_out = tpl.format(scene=scene, attr=attrs[0], name=name)[:DESC_LIMIT]
-    seeds = list(cat["seeds"])
-    rnd.shuffle(seeds)
-    return {"title": title_out, "desc": "",
-            "tag_seeds": seeds[:SEED_COUNT], "engine": "local"}
 
 
 # ---------------------------------------------------------------- AI 引擎
@@ -441,8 +396,11 @@ def _fit_qc(result, tag_count=5, budget=QC_BUDGET, title_cap=DESC_LIMIT):
     return result
 
 
-def generate_content(cfg, pid, product_title=None, allow_local=True):
-    """主入口：AI 优先生成；返回 dict(title, desc, tag_seeds, engine)"""
+def generate_content(cfg, pid, product_title=None, allow_local=False):
+    """主入口：纯 AI 生成；未配置或调用失败直接抛错，绝不返回本地模板文案。
+
+    allow_local 保留仅为兼容旧调用签名，已失效——无论传什么都只用 AI。
+    """
     import product_meta
     meta = product_meta.get(cfg, pid) if product_title is None else \
         {"title": product_title}
@@ -465,8 +423,10 @@ def generate_content(cfg, pid, product_title=None, allow_local=True):
 
     used = {u.get("title") for u in _load_used() if u.get("title")}
     result = None
-    if ai.get("enabled") and ai.get("api_base") and \
-            (ai.get("api_key") or "ollama" in (ai.get("provider") or "")):
+    last_err = None
+    ai_ready = bool(ai.get("enabled") and ai.get("api_base") and
+                    (ai.get("api_key") or "ollama" in (ai.get("provider") or "")))
+    if ai_ready:
         for attempt in range(2):
             p = prompt
             if attempt and result:
@@ -488,13 +448,18 @@ def generate_content(cfg, pid, product_title=None, allow_local=True):
                           "tag_seeds": seeds, "engine": "ai"}
                 break
             except Exception as e:
+                last_err = e
                 print(f"[warn] AI 文案生成失败: {e}")
                 break
 
+    # 不设本地模板兜底：AI 没配好或调用失败，直接抛错让上层跳过该商品。
+    # 宁可少发一条，也不用模板拼出来的乱文案去污染账号。
     if not result:
-        if not allow_local:
-            raise RuntimeError("AI 未配置或调用失败")
-        result = compose_local(pid, brief)
+        if not ai_ready:
+            raise RuntimeError(
+                "文案生成失败：未配置 AI 接口（api_base/api_key）。"
+                "请在设置里填好 AI API，或开启网页AI生成补文案库。")
+        raise RuntimeError(f"文案生成失败：AI 调用失败（{last_err}）")
 
     # 话题种子补齐到 8 个（保证发布页有得挑）
     seeds = []

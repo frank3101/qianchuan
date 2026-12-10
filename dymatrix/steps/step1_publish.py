@@ -357,7 +357,7 @@ def _publish_one(page, account, ledger, cfg, product, used_vids=None):
         content["tag_seeds"] = seeds
         if seeds:
             print(f"    [话题] 没写话题，按标题补种子：{' '.join(seeds[:3])}")
-    engine = content.get("engine", "local")
+    engine = content.get("engine", "库")
     print(f"    [文案/{engine}] {desc}")
     print(f"    [话题种子] {' '.join(seeds[:need + 3])}")
 
