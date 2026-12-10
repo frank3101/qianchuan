@@ -1196,7 +1196,7 @@ async function ciImport(){
 /* ---- 网页 AI 自动批量生成文案（DeepSeek / 豆包）---- */
 async function aiCopyAction(action){
   const tip = action === 'login'
-    ? '将打开 AI 网页登录页。请在 noVNC 远程桌面里扫码登录 DeepSeek/豆包，登录后本窗口会停住，直接关掉即可，下次自动复用登录态。'
+    ? '将打开 AI 网页登录页并保持浏览器不关闭。请在 noVNC 远程桌面里扫码登录 DeepSeek/豆包，扫码成功后会自动保存登录态并关闭（最多等 5 分钟）。'
     : (action === 'dry-run'
       ? '只生成指令预览，不打开网页、不入库。'
       : '将自动打开网页 AI → 一次性问完全部缺文案商品 → 抓回回复自动入库。首次需先扫码登录。确定开始？');
@@ -1204,7 +1204,7 @@ async function aiCopyAction(action){
   try{
     await api('/api/ai-copy', {action: action});
     if(action === 'login'){
-      toast('已发出登录指令 → 去 noVNC 远程桌面扫码');
+      toast('已在 noVNC 桌面打开登录页 → 请扫码，扫码成功会自动保存登录态');
       setTimeout(aiCopyStatus, 3000);
     }else if(action === 'dry-run'){
       toast('已提交，指令预览在运行日志里查看');

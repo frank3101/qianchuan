@@ -169,7 +169,16 @@ def _launch_ctx(provider):
     from playwright.sync_api import sync_playwright
     pw = sync_playwright().start()
     os.makedirs(PROFILE, exist_ok=True)
+    # 上次异常退出/秒退会残留 Singleton 锁，导致 Chrome 静默启动失败(看起来像闪退)
+    for f in ("SingletonLock", "SingletonSocket", "SingletonCookie"):
+        p = os.path.join(PROFILE, f)
+        try:
+            if os.path.lexists(p):
+                os.remove(p)
+        except OSError:
+            pass
     args = [
+        "--no-sandbox", "--disable-dev-shm-usage",
         "--disable-blink-features=AutomationControlled",
         "--no-first-run", "--no-default-browser-check",
         "--disable-background-timer-throttling",
@@ -248,7 +257,7 @@ def run(provider=None, login_only=False, dry_run=False, timeout=None):
     os.makedirs(out_dir, exist_ok=True)
 
     cfg2, missing = missing_products()
-    if not missing:
+    if not missing and not login_only:
         log("没有缺文案的商品，无需生成")
         return {"ok": True, "n": 0, "msg": "没有缺文案商品"}
 
@@ -265,16 +274,37 @@ def run(provider=None, login_only=False, dry_run=False, timeout=None):
         log(f"打开 {prov['url']}")
         page.goto(prov["url"], timeout=60000, wait_until="domcontentloaded")
         time.sleep(3)
+
+        # 扫码登录模式：保持浏览器打开，轮询等待用户在 noVNC 里扫码，
+        # 检测到登录成功(输入框出现)再退出并保存登录态。绝不能秒退——
+        # 否则用户根本来不及扫码，看起来就是"网页一闪就没了"。
+        if login_only:
+            if _is_logged_in(page, prov):
+                log("✅ 已登录（复用了上次的登录态），无需扫码")
+                return {"ok": True, "msg": "logged_in", "provider": provider}
+            login_wait = int(os.environ.get("AI_WEB_LOGIN_WAIT", "300"))
+            log(f"⏳ 请在 noVNC 远程桌面扫码登录 {prov['name']}；"
+                f"浏览器会保持打开，最多等 {login_wait} 秒")
+            deadline = time.time() + login_wait
+            while time.time() < deadline:
+                time.sleep(2)
+                try:
+                    if page.is_closed():
+                        log("浏览器窗口被关闭，登录结束")
+                        return {"ok": False, "msg": "browser_closed", "provider": provider}
+                except Exception:
+                    return {"ok": False, "msg": "browser_closed", "provider": provider}
+                if _is_logged_in(page, prov):
+                    time.sleep(2)  # 让登录态(cookie)写入 profile
+                    log("✅ 检测到登录成功，登录态已保存，下次自动复用")
+                    return {"ok": True, "msg": "logged_in", "provider": provider}
+            log("⏰ 等待扫码超时，浏览器即将关闭；请重新点「扫码登录 AI」")
+            return {"ok": False, "msg": "login_timeout", "provider": provider}
+
         if not _is_logged_in(page, prov):
             log("⚠️ 未检测到登录态：请在 noVNC 里扫码登录 " + prov["name"])
-            if login_only:
-                log("登录页已打开，扫码登录后本命令结束；下次会自动复用登录态")
-                return {"ok": False, "msg": "need_login", "provider": provider}
             # 非 login_only：停在登录页，提示后再跑
             return {"ok": False, "msg": "need_login", "provider": provider}
-        if login_only:
-            log("已登录，登录页已打开")
-            return {"ok": True, "msg": "logged_in", "provider": provider}
 
         box = _try_selectors(page, prov["input"])
         if box is None:
