@@ -493,6 +493,18 @@ def products_pool():
     for it in items.values():
         it["published"] = sorted(pub.get(it["pid"], []),
                                  key=lambda x: x["seq"])
+    # 文案库存：供批量粘贴导入筛选「仅缺文案商品」并显示清单状态
+    copy_stat = {}
+    try:
+        import copy_lib as _copy_lib
+        import app_settings as _copy_cfg_mod
+        copy_stat = _copy_lib.stats(_copy_cfg_mod.load_config())
+    except Exception:
+        pass
+    for it in items.values():
+        av, tot = copy_stat.get(it["pid"], (0, 0))
+        it["copy_avail"] = av
+        it["copy_total"] = tot
     return {"ok": True, "root": root, "sheet": sheet,
             "root_exists": os.path.isdir(root),
             "sheet_exists": os.path.exists(sheet),
@@ -1060,24 +1072,27 @@ def dymatrix_run(r: DymatrixReq):
     return _spawn(f"dymatrix_{r.cmd}", cmd, DM_DIR)
 
 
-# ---- 文案：手动粘贴导入（网页版 AI 复制后粘贴入库）----
-class CopyImportReq(BaseModel):
-    pid: str
+# ---- 文案：网页版 AI 整段粘贴，批量自动绑定商品并入庫 ----
+class CopyImportBulkReq(BaseModel):
+    pids: list[str] = []
+    titles: list[str] = []
     text: str
+    dry_run: bool = False
 
 
-@app.post("/api/dymatrix/copy-import")
-def dymatrix_copy_import(r: CopyImportReq):
-    pid = (r.pid or "").strip()
-    if not pid:
-        raise HTTPException(400, "缺商品ID")
+@app.post("/api/dymatrix/copy-import-bulk")
+def dymatrix_copy_import_bulk(r: CopyImportBulkReq):
+    pids = [str(p).strip() for p in (r.pids or []) if str(p).strip()]
+    if not pids:
+        raise HTTPException(400, "商品清单为空")
     if not (r.text or "").strip():
         raise HTTPException(400, "粘贴内容为空")
     sys.path.insert(0, DM_DIR)
     import app_settings
     import batch_copy
     cfg = app_settings.load_config()
-    return batch_copy.import_pasted(cfg, pid, r.text)
+    return batch_copy.import_pasted_bulk(
+        cfg, pids, r.titles, r.text, dry_run=r.dry_run)
 
 
 # ---- 账号固定模板特效：素材段预生成（商品维度）----

@@ -109,19 +109,87 @@ def _parse_pasted_line(line):
     return {"title": title, "desc": "", "tag_seeds": seeds, "engine": "manual"}
 
 
-def import_pasted(cfg, pid, text, per_seg=1):
-    """把粘贴文本解析成多条文案存进文案库。返回统计 dict。"""
-    items = []
+def import_pasted_bulk(cfg, pids, titles, text, dry_run=False):
+    """纯批量粘贴导入：把整段网页 AI 文案按顺序/锚点绑定到商品清单。
+
+    匹配优先级：
+      1. 商品ID锚点：`1234567890. 文案` / `【1234567890】文案`
+      2. 序号锚点：`1. 文案` / `①文案` / `【1】文案` -> 清单第 N 个商品
+      3. 无任何锚点但有效行数 == 商品数：按清单顺序逐行对应
+    一个锚点后可以有多行文案，全部归到该商品；空行/分隔线结束当前归属。
+    dry_run=True 只返回预览，不入库。
+    """
+    pids = [str(p).strip() for p in (pids or []) if str(p).strip()]
+    if not pids:
+        return {"ok": 0, "matched": 0, "total_pids": 0,
+                "items": [], "unmatched": [{"raw": "", "reason": "商品清单为空"}]}
+    title_map = {p: "" for p in pids}
+    for p, t in zip(pids, titles or []):
+        if str(p) in title_map:
+            title_map[str(p)] = str(t or "").strip()
+    idx2pid = {i + 1: p for i, p in enumerate(pids)}
+    pidset = set(pids)
+
+    groups = {}       # pid -> [parsed_copy, ...]
+    unmatched = []
+    current = None
     for raw in (text or "").splitlines():
-        one = _parse_pasted_line(raw)
-        if one:
-            items.append(one)
-    ok = 0
-    model = "manual-paste"
-    for it in items:
-        copy_lib.add(cfg, pid, it, model=model)
-        ok += 1
-    return {"ok": ok, "pid": str(pid), "previews": items[:20]}
+        line = (raw or "").strip()
+        if not line:
+            continue
+        if line in ("---", "———", "==="):
+            current = None
+            continue
+
+        pid = None
+        rest = line
+        # 1) 商品ID锚点（8-25 位数字，避免把正文里的数字误当序号）
+        m = _re.match(r"^[【\[\(（]?\s*(\d{8,25})\s*(?:[】\]））]\s*|[.、)）:：|]\s*)(.*)$", line)
+        if m and m.group(1) in pidset:
+            pid, rest = m.group(1), m.group(2)
+        # 2) 阿拉伯数字序号：1. / 1、/ 1) / 1： / 【1】
+        if pid is None:
+            m = _re.match(r"^(?:第\s*)?(\d{1,3})\s*[.、)）:：]\s*(.*)$", line)
+            if m and int(m.group(1)) in idx2pid:
+                pid, rest = idx2pid[int(m.group(1))], m.group(2)
+            else:
+                m = _re.match(r"^[【\[\(（]\s*(\d{1,3})\s*[】\]\)）]\s*(.*)$", line)
+                if m and int(m.group(1)) in idx2pid:
+                    pid, rest = idx2pid[int(m.group(1))], m.group(2)
+                else:
+                    # 3) 圆圈序号：①-⑳
+                    m = _re.match(r"^([①-⑳])\s*(.*)$", line)
+                    if m:
+                        n = "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳".index(m.group(1)) + 1
+                        if n in idx2pid:
+                            pid, rest = idx2pid[n], m.group(2)
+        if pid is not None:
+            current = pid
+
+        one = _parse_pasted_line(rest)
+        if not one:
+            continue
+        if current is None:
+            unmatched.append({"raw": line, "reason": "未识别到序号或商品ID，且未按顺序对应"})
+            continue
+        groups.setdefault(current, []).append(one)
+
+    # 完全无锚点：若每个商品恰好一行，按清单顺序直接对应
+    if not groups:
+        parsed = [one for one in
+                  (_parse_pasted_line(l) for l in (text or "").splitlines()) if one]
+        if len(parsed) == len(pids):
+            groups = {p: [one] for p, one in zip(pids, parsed)}
+
+    items = [{"pid": p, "product_title": title_map[p],
+              "copies": groups.get(p, [])} for p in pids]
+    ok = sum(len(v) for v in groups.values())
+    if not dry_run:
+        for pid, copies in groups.items():
+            for one in copies:
+                copy_lib.add(cfg, pid, one, model="manual-paste-bulk")
+    return {"ok": ok, "matched": len(groups), "total_pids": len(pids),
+            "items": items, "unmatched": unmatched}
 
 
 if __name__ == "__main__":

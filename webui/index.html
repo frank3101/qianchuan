@@ -427,7 +427,7 @@
         <div class="btns">
           <button class="btn g" onclick="genCopy(false)" title="缺的补上">📝 生成文案</button>
           <button class="btn o" onclick="genCopy(true)">📝 全部重新生成</button>
-          <button class="btn b" onclick="openCopyImport()" title="从豆包/Kimi 等网页 AI 复制文案，粘贴入库">📋 粘贴导入</button>
+          <button class="btn b" onclick="openCopyImport()" title="全部商品一次性问网页 AI，整段粘贴后自动按序号绑定入库">📋 批量粘贴文案</button>
           <button class="btn gray" onclick="listCopies()">查看文案库</button>
         </div>
       </div>
@@ -743,7 +743,7 @@
         <button class="btn o" onclick="aiTest()">🧪 连通测试</button>
         <span class="status" id="ai-status" style="margin:8px 0 0 8px"></span>
       </div>
-      <p class="desc" style="margin-top:6px">免费方案：到 <b>open.bigmodel.cn</b>（智谱开放平台）注册并实名 → API Keys → 创建 Key，模型填 <b>glm-4.5-flash</b> 或 <b>glm-4.7-flash</b>（官方永久免费、0 元，效果远好于本地模板）。保存后点「全部重新生成」即可把旧兜底文案覆盖成 AI 现场创作。不想配 Key 也可用「📋 粘贴导入」，从豆包/Kimi 网页版问好文案粘进来。</p>
+      <p class="desc" style="margin-top:6px">免费方案：到 <b>open.bigmodel.cn</b>（智谱开放平台）注册并实名 → API Keys → 创建 Key，模型填 <b>glm-4.5-flash</b> 或 <b>glm-4.7-flash</b>（官方永久免费、0 元，效果远好于本地模板）。保存后点「全部重新生成」即可把旧兜底文案覆盖成 AI 现场创作。不想配 Key 也可用「📋 批量粘贴文案」：一键复制全部商品清单和提示词，去豆包/Kimi 一次性问完，把结果整段粘回来自动按序号绑定入库。</p>
     </div>
   </div>
 
@@ -864,26 +864,31 @@
     </div>
   </div>
 
-  <!-- 手动粘贴导入文案弹窗 -->
+  <!-- 批量粘贴导入文案弹窗（纯批量：无单商品选择，整段粘贴自动绑定） -->
   <div id="cidlg" onclick="if(event.target===this)this.style.display='none'" style="display:none;position:fixed;inset:0;background:#0008;z-index:50">
-    <div style="max-width:680px">
-      <b style="font-size:15px">📋 粘贴导入文案</b>
+    <div style="max-width:900px">
+      <b style="font-size:15px">📋 批量粘贴文案</b>
       <div style="font-size:12px;color:var(--sub);margin:4px 0 10px;line-height:1.6">
-        在豆包 / Kimi / 通义等网页 AI 里问好文案，整段复制粘贴到下面 → 解析入库。<br>
-        发布时按商品取用，所以要先选商品。<b>每行一条文案</b>，可用 <b>#话题</b> 标注（如 <code>#家居好物 #收纳</code>），行首序号会自动去掉。
+        ① 选商品范围 → ② 点「复制清单+提示词」发给豆包/Kimi → ③ 把 AI 返回的全部文案整段粘回来 → ④ 预览校对后批量入库。<br>
+        每条文案按行首<b>序号 / 商品ID</b>自动绑定商品；AI 没加序号时，按清单顺序逐行对应。<b>不需要再选单个商品。</b>
       </div>
-      <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px">
-        <span style="font-size:13px;min-width:64px">目标商品</span>
-        <select id="ci-pid" style="flex:1;padding:7px 10px;border:1px solid var(--line);border-radius:8px;font-size:13px">
-          <option value="">（加载中…）</option>
+      <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px;flex-wrap:wrap">
+        <span style="font-size:13px;min-width:64px">商品范围</span>
+        <select id="ci-scope" onchange="ciReload()" style="padding:7px 10px;border:1px solid var(--line);border-radius:8px;font-size:13px">
+          <option value="missing">仅缺文案商品</option>
+          <option value="all">全部商品</option>
         </select>
+        <button class="btn gray" onclick="ciReload()">刷新清单</button>
+        <button class="btn g" onclick="ciCopyPrompt()">📋 复制清单+提示词</button>
+        <span id="ci-count" style="font-size:12px;color:var(--sub)"></span>
       </div>
-      <textarea id="ci-text" placeholder="示例：&#10;出门回来第一件事，就是找这个收纳神器 #收纳 #家居好物&#10;② 厨房杂乱？一个置物架全搞定 #厨房好物&#10;这个硅胶铲真的好用，不粘锅还不伤锅 #厨具" style="width:100%;min-height:180px;box-sizing:border-box;padding:10px 12px;border:1px solid var(--line);border-radius:8px;font-size:13px;line-height:1.7;resize:vertical;font-family:inherit"></textarea>
-      <div id="ci-preview" style="font-size:12px;color:var(--sub);margin:8px 0;line-height:1.6;max-height:120px;overflow:auto"></div>
+      <div id="ci-list" style="font-size:12px;color:var(--sub);line-height:1.7;max-height:150px;overflow:auto;border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin-bottom:8px;background:var(--bg,#f6f7fb)">商品清单加载中…</div>
+      <textarea id="ci-text" placeholder="把网页 AI 返回的全部商品文案整段粘贴到这里。&#10;推荐每行一条、保留序号，例如：&#10;1. 出门回来第一件事，就是找这个收纳神器 #收纳 #家居好物&#10;2. 厨房台面太乱？这个置物架一放就整齐 #厨房好物&#10;3. 这个硅胶铲真的好用，不粘锅还不伤锅 #厨具" style="width:100%;min-height:170px;box-sizing:border-box;padding:10px 12px;border:1px solid var(--line);border-radius:8px;font-size:13px;line-height:1.7;resize:vertical;font-family:inherit"></textarea>
+      <div id="ci-preview" style="font-size:12px;color:var(--sub);margin:8px 0;line-height:1.6;max-height:190px;overflow:auto"></div>
       <div style="text-align:right">
         <button class="btn gray" onclick="$('cidlg').style.display='none'">取消</button>
-        <button class="btn o" onclick="ciPreview()">🔍 预览解析</button>
-        <button class="btn b" onclick="ciImport()">📥 导入文案库</button>
+        <button class="btn o" onclick="ciPreview()">🔍 预览对应关系</button>
+        <button class="btn b" onclick="ciImport()">📥 批量入库</button>
       </div>
     </div>
   </div>
@@ -1076,45 +1081,100 @@ async function listCopies(){
   }catch(e){ toast(e.message); }
 }
 
-/* ---- 手动粘贴导入文案 ---- */
+/* ---- 批量粘贴导入文案（纯批量：无单商品选择） ---- */
+let ciProducts = [];
 async function openCopyImport(){
-  const sel = $('ci-pid');
-  try{
-    const r = await api('/api/products');
-    const ps = r.products || [];
-    const cur = poolSelSet.size === 1 ? [...poolSelSet][0] : '';
-    sel.innerHTML = '<option value="">（请选择商品）</option>' + ps.map(p=>{
-      const label = (p.title ? (p.title.slice(0,26) + ' · ') : '') + p.pid;
-      return `<option value="${p.pid}" ${p.pid===cur?'selected':''}>${escapeHtml(label)}</option>`;
-    }).join('');
-  }catch(e){
-    sel.innerHTML = '<option value="">（商品加载失败，可手动填）</option>';
-  }
   $('ci-text').value = '';
   $('ci-preview').innerHTML = '';
   $('cidlg').style.display = 'block';
+  await ciReload();
+}
+async function ciReload(){
+  const scope = $('ci-scope').value;
+  const list = $('ci-list');
+  list.textContent = '商品清单加载中…';
+  try{
+    const r = await api('/api/products');
+    const ps = r.products || [];
+    ciProducts = (scope === 'missing'
+      ? ps.filter(p => !(p.copy_avail > 0))
+      : ps.slice());
+    $('ci-count').textContent = `共 ${ciProducts.length} 个商品`;
+    if(!ciProducts.length){
+      list.textContent = scope === 'missing'
+        ? '没有缺文案的商品（全部都有文案）。' : '没有商品。';
+      return;
+    }
+    list.innerHTML = ciProducts.map((p,i)=>{
+      const t = p.title ? p.title.slice(0,42) : '（无标题）';
+      const has = p.copy_avail > 0;
+      return `${i+1}. <b>${p.pid}</b> · ${escapeHtml(t)} · <span style="color:${has?'#0f9d58':'#d46b08'}">${has?'已有可用文案 '+p.copy_avail+' 条':'缺文案'}</span>`;
+    }).join('<br>');
+  }catch(e){
+    list.textContent = '商品加载失败：' + e.message;
+  }
+}
+async function ciCopyPrompt(){
+  if(!ciProducts.length) return toast('商品清单为空，先刷新清单');
+  const lines = ciProducts.map((p,i)=>`${i+1}. 【${p.pid}】${p.title||'（无标题）'}`);
+  const prompt =
+    '请为下面每个商品各写一条抖音带货文案。\n\n' +
+    '要求：\n' +
+    '1. 每条文案一行，行首必须保留对应商品的序号（如 1. 2. 3.）。\n' +
+    '2. 文案口语化、有具体使用场景、突出卖点，不出现品牌名和价格。\n' +
+    '3. 每条可带 2-3 个 #话题。\n' +
+    '4. 不要输出表格，不要合并多个商品，不要漏项。\n\n' +
+    '商品清单：\n' + lines.join('\n');
+  try{
+    if(navigator.clipboard && window.isSecureContext){
+      await navigator.clipboard.writeText(prompt);
+    }else{
+      const ta = document.createElement('textarea');
+      ta.value = prompt; ta.style.position = 'fixed'; ta.style.left = '-9999px';
+      document.body.appendChild(ta); ta.select();
+      const ok = document.execCommand('copy'); document.body.removeChild(ta);
+      if(!ok) throw new Error('浏览器不允许复制');
+    }
+    toast(`已复制 ${ciProducts.length} 个商品的清单和提示词，去豆包/Kimi粘贴提问吧`);
+  }catch(e){ toast('复制失败：' + e.message); }
 }
 async function ciPreview(){
   const text = $('ci-text').value;
-  if(!text.trim()) return toast('请先粘贴文案');
-  const box = $('ci-preview');
-  // 用后端同样的规则粗解析预览（只展示，不入库）
-  const lines = text.split('\n').map(s=>s.trim()).filter(Boolean);
-  box.innerHTML = `<b>预计解析 ${lines.length} 行：</b><br>` + lines.slice(0,12).map((s,i)=>
-    `${i+1}. ${escapeHtml(s.slice(0,60))}`).join('<br>') + (lines.length>12?`<br>…还有 ${lines.length-12} 行`:'');
+  if(!text.trim()) return toast('请先粘贴 AI 返回的文案');
+  if(!ciProducts.length) return toast('商品清单为空，先刷新清单');
+  try{
+    const r = await api('/api/dymatrix/copy-import-bulk', {
+      pids: ciProducts.map(p=>p.pid),
+      titles: ciProducts.map(p=>p.title||''),
+      text, dry_run: true
+    });
+    const box = $('ci-preview');
+    const matched = (r.items||[]).filter(x => (x.copies||[]).length);
+    if(!matched.length){ box.textContent = '没有解析出商品对应关系，请检查序号/格式'; return; }
+    box.innerHTML = `<b>解析到 ${r.ok} 条文案，匹配 ${r.matched}/${r.total_pids} 个商品</b>（确认后点「批量入库」）<br>` +
+      matched.map(x => {
+        const copies = (x.copies||[]).map(c=>escapeHtml(c.title)).join('<br>');
+        return `• <b>${x.pid}</b> ${escapeHtml(x.product_title||'（无标题）')}<br>&nbsp;&nbsp;${copies}`;
+      }).join('<br>') +
+      ((r.unmatched||[]).length
+        ? `<br><span style="color:#d46b08">未匹配 ${r.unmatched.length} 行：${r.unmatched.slice(0,3).map(u=>escapeHtml(u.raw)).join(' / ')}</span>`
+        : '');
+  }catch(e){ toast('预览失败：' + e.message); }
 }
 async function ciImport(){
-  const pid = $('ci-pid').value.trim();
   const text = $('ci-text').value;
-  if(!pid) return toast('请选择商品');
-  if(!text.trim()) return toast('请先粘贴文案');
+  if(!text.trim()) return toast('请先粘贴 AI 返回的文案');
+  if(!ciProducts.length) return toast('商品清单为空，先刷新清单');
+  if(!confirm(`确认把解析出的文案批量写入 ${ciProducts.length} 个商品？`)) return;
   try{
-    const r = await api('/api/dymatrix/copy-import', {pid: pid, text: text});
-    const n = r.ok || 0;
-    if(!n) return toast('没解析出有效文案，检查格式（每行一条）');
-    toast(`✅ 已导入 ${n} 条文案到商品 ${pid}`);
+    const r = await api('/api/dymatrix/copy-import-bulk', {
+      pids: ciProducts.map(p=>p.pid),
+      titles: ciProducts.map(p=>p.title||''),
+      text, dry_run: false
+    });
+    toast(`✅ 已批量导入 ${r.ok} 条文案，写入 ${r.matched} 个商品`);
     $('cidlg').style.display = 'none';
-  }catch(e){ toast('导入失败: '+e.message); }
+  }catch(e){ toast('导入失败：' + e.message); }
 }
 async function genTplSegments(){
   const sel = [...poolSelSet];
