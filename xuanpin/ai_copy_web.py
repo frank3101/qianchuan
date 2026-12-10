@@ -45,6 +45,9 @@ PROVIDERS = {
             "textarea", "[contenteditable='true']",
         ],
         "send": [
+            # 2026-12 DeepSeek 新版：发送按钮是 div[role=button]，无 button 标签/data-testid
+            "div.ds-button--primary.ds-button--filled[role='button']",
+            "[role='button'].ds-button--primary",
             "button[data-testid='send-button']", "a[data-testid='send-button']",
             "button:has-text('发送')", "div[aria-label*='发送']",
             "button[class*='send']", "[class*='send-btn']",
@@ -52,6 +55,8 @@ PROVIDERS = {
         "busy": [  # 出现这些=AI 正在生成，要等
             "button:has-text('停止生成')", "div:has-text('停止生成')",
             "[class*='stop']", "button[aria-label*='停止']",
+            # 新版：生成中发送位变成"停止"按钮（ds-button 出现停止文案/图标）
+            "[role='button'][class*='ds-button']:has-text('停止')",
         ],
         "reply": [
             "div[data-testid='message-text']", "div[class*='markdown']",
@@ -70,8 +75,10 @@ PROVIDERS = {
         ],
         "send": [
             "button[data-testid='chat_input_send_button']",
+            # 豆包新版：输入区在半透明输入容器内，发送是 dbd-button--primary 图标按钮
+            "button.dbd-button--primary", "[role='button'].dbd-button--primary",
             "button[aria-label*='发送']", "button:has-text('发送')",
-            "[class*='send']",
+            "[class*='send']", "[data-testid*='send']",
         ],
         "busy": [
             "button:has-text('停止生成')", "div:has-text('停止生成')",
@@ -316,10 +323,24 @@ def run(provider=None, login_only=False, dry_run=False, timeout=None):
             box.click()
             page.keyboard.insert_text(prompt)
         time.sleep(0.5)
-        send = _try_selectors(page, prov["send"])
-        if send is None:
-            raise RuntimeError("找不到发送按钮（页面可能改版）")
-        send.click()
+        # 发送按钮：新版是"填入内容后才出现"，给 3 秒轮询窗口
+        send = None
+        for _ in range(6):
+            send = _try_selectors(page, prov["send"], timeout=500)
+            if send is not None:
+                break
+            time.sleep(0.5)
+        if send is not None:
+            try:
+                send.click(timeout=5000)
+            except Exception:
+                box.click()
+                page.keyboard.press("Enter")   # 按钮点了没反应 → 回车兜底
+        else:
+            # 找不到按钮也别直接失败：DeepSeek/豆包都支持回车发送
+            log("  ⚠️ 未找到发送按钮，改用回车发送（Enter）")
+            box.click()
+            page.keyboard.press("Enter")
         log("指令已发送，等待回复…")
 
         reply = _wait_done(page, prov, timeout)
