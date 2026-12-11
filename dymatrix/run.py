@@ -705,6 +705,9 @@ def run_step(step_name, seqs, cfg, pid=None, day=None):
     print("配置:", app_settings.brief(cfg.get("settings")))
     pool = BrowserPool(cfg)
     ledger = Ledger(cfg)
+    # 迁移/清库后 accounts.json 可能保留账号但台账 accounts 表为空，
+    # 会导致粉丝数/每日上限/手动登记 UPDATE 影响 0 行。每次发布前幂等同步。
+    ledger.sync_accounts(load_accounts())
     sweep_jobs = []    # 发布流程收尾清单：每个发布过作品的账号记一条
     try:
         for seq in seqs:

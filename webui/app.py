@@ -1526,6 +1526,9 @@ def dm_today():
            for a in _dm_acc_mgr().load_accounts()}
     by_seq = {a.get("seq"): a for a in d["accounts"]}
     L = Ledger(cfg)
+    # 账号管理是账号列表的事实来源；台账缺号时先幂等同步，
+    # 否则手动登记/粉丝数/每日上限都会 UPDATE 0 行。
+    L.sync_accounts(_dm_acc_mgr().load_accounts())
     rows = []
     for seq in sorted(cur):
         a = dict(by_seq.get(seq) or {"seq": seq, "name": cur[seq],

@@ -135,9 +135,18 @@ class Ledger:
 
     # ------------------------------------------------ 今日手动已发登记
     def set_extra_today(self, seq, n):
-        """登记该号今天在软件外已发的条数（只对今天有效，隔天自动失效）"""
-        self.update(seq, extra_today=max(0, int(n or 0)),
-                    extra_today_date=time.strftime("%Y-%m-%d"))
+        """登记该号今天在软件外已发的条数（只对今天有效，隔天自动失效）。
+        用 upsert 而非 UPDATE：迁移/清库后账号可能还没同步进台账，
+        避免 UPDATE 影响 0 行导致「点了存却没反应」。"""
+        n = max(0, int(n or 0))
+        day = time.strftime("%Y-%m-%d")
+        with self.conn() as c:
+            c.execute(
+                "INSERT INTO accounts(seq,extra_today,extra_today_date) "
+                "VALUES(?,?,?) ON CONFLICT(seq) DO UPDATE SET "
+                "extra_today=excluded.extra_today, "
+                "extra_today_date=excluded.extra_today_date",
+                (seq, n, day))
 
     def extra_today(self, seq):
         """该号今天登记的手动已发条数；登记日期不是今天则视为 0"""
