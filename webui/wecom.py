@@ -484,7 +484,7 @@ def _dispatch(user, content):
                 return f"账号 {','.join(bad)} 不存在。先发「发布」查看账号列表。"
             acc = ",".join(seqs)
         _set_pending(user, "publish", acc)
-        return f"即将执行【一键发布】，账号: {('全部账号' if acc=='all' else acc)}。\n流程：发布挂车 → 千川建计划 → 暂停 → 隐藏。\n回复 Y 确认，N 取消。"
+        return f"即将执行【一键发布】，账号: {('全部账号' if acc=='all' else acc)}。\n流程：发布挂车 → 千川建计划 → 按设置暂停 → 隐藏。\n回复 Y 确认，N 取消。"
 
     # 5) 爆款
     m = re.match(r"^(爆款|分发|全员发布)\s*([\d,，\s]+)$", text)
@@ -494,7 +494,7 @@ def _dispatch(user, content):
             return "请填商品ID，例如：爆款 3430753562538411077,3441128910748784554"
         _set_pending(user, "forced", pids)
         return (f"即将执行【爆款多号分发】，商品: {pids}\n"
-                f"所有账号每个号各发一遍，受每日上限限制。\n回复 Y 确认，N 取消。")
+                f"已发布过该商品的账号自动跳过；发布后是否暂停千川计划跟随发布设置，受每日上限限制。\n回复 Y 确认，N 取消。")
 
     # 6) 待确认状态下发别的指令 -> 提示覆盖
     if _peek_pending(user):

@@ -753,10 +753,22 @@ def run_step(step_name, seqs, cfg, pid=None, day=None):
                         step1.reset_health_low()
                         if pid:
                             # 指定商品发布（爆款分发，可逗号分隔多个）：
-                            # 不走智能分配（不受每商品3号上限/避开发过的限制），
-                            # 但「每日发布条数上限」仍然生效
+                            # 不走智能分配，但「已发布过的账号跳过」，
+                            # 且「每日发布条数上限」仍然生效。
                             pid_list = [x.strip() for x in str(pid).split(",")
                                         if x.strip()]
+                            published_before = ledger.used_pids(seq)
+                            skipped = [x for x in pid_list
+                                       if x in published_before]
+                            if skipped:
+                                print(f"    [跳过] 账号{seq} 已发布过商品: "
+                                      f"{', '.join(skipped)}")
+                                pid_list = [x for x in pid_list
+                                            if x not in published_before]
+                            if not pid_list:
+                                print("    [跳过] 指定商品均已发布过，"
+                                      "本账号不再重复发布")
+                                continue
                             prods_all = scan_products()
                             found = {p["pid"]: p for p in prods_all
                                      if p["pid"] in pid_list}
@@ -821,7 +833,7 @@ def run_step(step_name, seqs, cfg, pid=None, day=None):
                             print("    === 逐条发布模式 ==="
                                   "（发一条 → 千川等商品可添加 → 建计划"
                                   " → 传素材 → 标题/主页可见 → 发布计划"
-                                  " → 暂停计划 → 隐藏作品 → 再发下一条）")
+                                  " → 按设置暂停 → 隐藏作品 → 再发下一条）")
                             # 失败自动补发：没发满配额就继续补分新商品
                             # （最多补 3 轮，防止商品池整体异常时死循环）
                             quota, pub_total, qc_total = left, [], []

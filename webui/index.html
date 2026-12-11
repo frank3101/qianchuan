@@ -546,7 +546,7 @@
       <div class="secrow"><span class="steptag">第二步</span><b>执行发布 ▶</b>
         <span class="r">发布中断时用补救按钮按需恢复</span></div>
       <div class="runrow">
-        <div class="rl">执行 <span>完整流程：发布 → 千川 → 暂停 → 隐藏</span></div>
+        <div class="rl">执行 <span>完整流程：发布 → 千川 → 按设置暂停 → 隐藏</span></div>
         <div class="btns">
           <button class="btn hot wide" onclick="dmRun('publish')">🔥 一键发布</button>
           <button class="btn r2" onclick="dmStop()">■ 停止</button>
@@ -566,7 +566,7 @@
     <div class="card" id="card-dm-forced">
       <div class="secrow"><b>🔥🔥 爆款多号分发</b></div>
       <div class="runrow">
-        <div class="rl">指定商品全员发布</div>
+        <div class="rl">指定商品全员发布 <span>已发布过的账号自动跳过；发布后是否暂停千川计划，跟随「设置」中的发布后暂停选项</span></div>
         <div class="btns">
           <input type="text" id="dm-forced-pid" placeholder="商品ID，如 3430753562538411077,3441128910748784554"
                  style="flex:1;min-width:260px;padding:6px 10px;border:1px solid var(--line);border-radius:8px;font-family:inherit;font-size:13px">
@@ -1292,7 +1292,7 @@ function poolRender(){
     const tr=document.createElement('tr');
     const mat = (p.downloaded?'视频':'') + (p.downloaded&&p.has_fx?' + ':'') + (p.has_fx?'特效':'');
     const pubBtn = (p.has_fx && p.downloaded)
-      ? `<button class="btn o" style="padding:3px 10px;font-size:12px" onclick="forcedPublish('${p.pid}','${(p.title||'').replace(/[<>"']/g,'')}')">全员发布</button>`
+      ? `<button class="btn o" title="已发布过该商品的账号自动跳过；是否暂停千川计划跟随发布设置" style="padding:3px 10px;font-size:12px" onclick="forcedPublish('${p.pid}','${(p.title||'').replace(/[<>"']/g,'')}')">全员发布</button>`
       : '';
     const pub = (p.published||[]);
     const pubCell = pub.map(a=>`<span class="badge d" style="margin:1px 3px 1px 0" title="账号${a.seq}">${a.name}</span>`).join('')
@@ -1514,17 +1514,19 @@ async function dmRunForced(){
   const acc = accValue('dm-account'); if(!acc) return;
   const pid = $('dm-forced-pid').value.trim();
   if(!pid) return toast('请先填商品ID（可在「采集与剪辑」商品池表格点「全员发布」自动填入）');
-  if(!confirm(`确定让账号[${acc}] 每个号都发布商品 ${pid} ？\n多个号按序执行；受每日发布上限限制，超出部分明天再跑。`)) return;
   try{
+    const settings = await api('/api/settings');
+    const pauseText = settings.flow_auto_pause
+      ? '发布后暂停千川计划' : '发布后不暂停千川计划';
+    if(!confirm(`确定让账号[${acc}] 发布商品 ${pid}？\n已发布过该商品的账号自动跳过；${pauseText}。\n多个号按序执行，受每日发布上限限制。`)) return;
     await api('/api/dymatrix/run', {cmd:'publish',
       account: acc,
       pid: pid, real: true});
-    toast(`已启动：全员发布商品 ${pid}`);
+    toast(`已启动：全员发布商品 ${pid}（已发账号跳过）`);
     switchTab('dymatrix_publish');
   }catch(e){ toast('启动失败: '+e.message); }
 }
 function forcedPublish(pid, title){
-  if(!confirm(`让所有账号各发布一遍商品 ${pid}${title?'（'+title+'）':''}？\n流程：发布挂车→千川建计划→暂停→隐藏；受每日上限限制。`)) return;
   showPage('publish');
   $('dm-forced-pid').value = pid;
   dmRunForced();
