@@ -7,13 +7,12 @@ export XP_APP_DIR=/data/xuanpin
 export XP_PROFILE=/data/xuanpin/chrome-profile
 export XP_XLSX=/data/选品结果.xlsx
 export XP_OUT_ROOT=/data/素材
-export XP_SCENERY=/data/风景素材
 export XP_CHROME=/usr/bin/google-chrome-stable
 export DYM_CHROME=/usr/bin/google-chrome-stable
 export DYM_DATA_DIR=/data/dymatrix
 export PIPE_DATA_DIR=/data
 
-mkdir -p /data/xuanpin /data/dymatrix /data/素材 /data/风景素材 /data/logs
+mkdir -p /data/xuanpin /data/dymatrix /data/素材 /data/logs
 
 # 首次启动: 把违规词表/类目映射等默认资源复制到持久化目录(已存在则不覆盖, 保留用户编辑)
 for f in cat_ids.json 下载违规词.json 选品违规词.json; do
@@ -31,7 +30,6 @@ if [ ! -f /data/dymatrix/settings.json ]; then
   "paths": {
     "selection_sheet": "/data/选品结果.xlsx",
     "assets_root": "/data/素材",
-    "scenery_root": "/data/风景素材",
     "output_dir": "/data/dymatrix",
     "browser_profile": "/data/dymatrix/browser_profiles"
   },
