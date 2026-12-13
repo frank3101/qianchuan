@@ -134,6 +134,7 @@ def launch_chrome(acc, exe=None, wait=20):
     if cdp_alive(acc.get("port", 0)):
         # 浏览器已在运行: 不能再拉起同 profile 的 Chrome(会被现有进程吞掉, 不弹窗),
         # 改为在现有窗口里新开罗盘标签页
+        wcommon.ensure_extension(acc["port"])   # 已在跑也补一次(扩展不持久, 幂等)
         opened = open_tab(acc["port"], COMPASS_URL)
         log(f"账号[{acc['name']}] 浏览器已在运行, "
             f"{'已新开罗盘标签页' if opened else '未能新开标签页, 请到任务栏找浏览器窗口'}")
@@ -168,6 +169,7 @@ def launch_chrome(acc, exe=None, wait=20):
     for _ in range(wait * 2):
         time.sleep(0.5)
         if cdp_alive(acc["port"]):
+            wcommon.ensure_extension(acc["port"])   # CDP 就绪后加载罗盘插件
             return True
     return False
 

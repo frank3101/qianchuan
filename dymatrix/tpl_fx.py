@@ -22,6 +22,7 @@
 import os
 import sys
 import json
+import math
 import time
 import random
 import shutil
@@ -706,9 +707,17 @@ def _write_tpl(tpl_path, writer, screen, x0, y0, x1, y1, hsv_range=None):
         if not ok:
             break
         t = i / src_fps  # 真实时间（秒），与帧率无关，保证缩放节奏一致
-        zoom = 1.0 + 0.06 * min(1.0, t / 5.2)
+        # 商品图全程持续动态，避免"静态图"被判违规：
+        #   慢呼吸(约2.6s) + 快速变大缩小(约0.85s) + 中心漂浮/跳动
+        # 基础放大保证 >=1，放大后再裁剪，永不露黑边。
+        breath = 0.08 * math.sin(2 * math.pi * t / 2.6)
+        pulse = 0.05 * math.sin(2 * math.pi * t / 0.85 + 0.6)
+        zoom = max(1.01, 1.14 + breath + pulse)   # 约 1.02~1.27，全程变化
         zim = cv2.resize(screen, (int(sw * zoom), int(sh * zoom)))
-        zx, zy = (zim.shape[1] - sw) // 2, (zim.shape[0] - sh) // 2
+        rx, ry = zim.shape[1] - sw, zim.shape[0] - sh
+        fx = 0.5 + 0.32 * math.sin(2 * math.pi * t / 3.3)          # 左右漂浮
+        fy = 0.5 + 0.28 * math.sin(2 * math.pi * t / 2.1 + 1.0)    # 上下跳动
+        zx, zy = int(rx * fx), int(ry * fy)
         prod = zim[zy:zy + sh, zx:zx + sw]
         roi = fr[y0:y1, x0:x1]
         hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)

@@ -1776,6 +1776,7 @@ def login(r: LoginReq):
             sys.path.insert(0, XP_DIR)
             import multi_account as _ma
             if _ma.cdp_alive(9222):
+                _ma.wcommon.ensure_extension(9222)   # 已在跑也补一次(扩展不持久, 幂等)
                 ok = all(_ma.open_tab(9222, u) for u in target)
                 if ok:
                     return {"ok": True, "profile": udd, "note": "已在新标签页打开"}
@@ -1793,6 +1794,12 @@ def login(r: LoginReq):
             tail = _tail(os.path.join(LOGS, "chrome.log"), 30)
             return {"ok": False,
                     "error": "Chrome 启动后立即退出了，报错如下：\n" + tail}
+        try:
+            import wcommon as _wc  # noqa
+        except Exception:
+            sys.path.insert(0, XP_DIR)
+            import wcommon as _wc  # noqa
+        _wc.ensure_extension(9222)   # CDP 就绪后加载罗盘插件
         return {"ok": True, "profile": udd}
     if r.kind in urls:
         args = [CHROME, "--no-first-run", "--no-default-browser-check",

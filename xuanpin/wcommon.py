@@ -20,6 +20,35 @@ LAST_SELECTED = os.path.join(HERE, "last_selected.json")
 SELECT_URL = "https://buyin.jinritemai.com/dashboard/merch-picking-library"
 COMPASS_URL = "https://compass.jinritemai.com/shop/chance/product-rank"
 
+# ---- 罗盘插件(兄弟千川助手)自动加载 ----
+# Chrome 137+ 品牌版彻底忽略 --load-extension，且 unpacked 扩展不随 profile 持久化，
+# 唯一可靠的自动化途径是浏览器起来后用 CDP 的 Extensions.loadUnpacked 动态加载。
+# 插件放 /data/xuanpin/extensions/罗盘插件（data 卷持久化，重建容器不丢）。
+EXT_DIR = os.environ.get("COMPASS_EXT_DIR") or "/data/xuanpin/extensions/罗盘插件"
+
+
+def ensure_extension(port):
+    """向指定 CDP 端口的浏览器加载罗盘插件（幂等，重复调用返回同一 id）。
+    必须在浏览器就绪后、导航到罗盘页之前调用，content script 才会注入。
+    失败只记录日志，绝不影响采集/发布主流程。返回扩展 id 或 None。"""
+    if not os.path.isdir(EXT_DIR):
+        return None
+    try:
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as pw:
+            b = pw.chromium.connect_over_cdp(f"http://127.0.0.1:{port}")
+            try:
+                sess = b.new_browser_cdp_session()
+                r = sess.send("Extensions.loadUnpacked", {"path": EXT_DIR})
+                ext_id = r.get("id") if isinstance(r, dict) else None
+                log(f"[插件] 端口 {port} 已加载罗盘插件 id={ext_id}")
+                return ext_id
+            finally:
+                b.close()   # 仅断开 CDP 连接，不关闭浏览器
+    except Exception as e:
+        log(f"[插件] 端口 {port} 加载罗盘插件失败: {type(e).__name__}: {str(e)[:150]}")
+        return None
+
 # 2026-11-25 选品广场改版：卡片锚点改为「加选品车」按钮
 # （旧 data-react-components="SummaryCommodityCard" 已全部消失，
 # index_module__card 类被大量非商品模块复用不可靠）
@@ -69,6 +98,7 @@ def clean_singletons(profile):
 def ensure_chrome(start_url=SELECT_URL):
     """CDP 不通时用专用 profile 启动 Chrome(登录态已持久化)"""
     if cdp_alive():
+        ensure_extension(9222)   # 浏览器已在跑也补一次(扩展不持久, 幂等)
         return True
     import subprocess
     exe = _chrome_exe()
@@ -95,6 +125,7 @@ def ensure_chrome(start_url=SELECT_URL):
         time.sleep(0.5)
         if cdp_alive():
             log("Chrome 已自动启动(专用 profile)")
+            ensure_extension(9222)   # CDP 就绪后加载罗盘插件(在业务导航前)
             return True
         if proc.poll() is not None:
             break

@@ -717,6 +717,7 @@ def ensure_chrome():
     """CDP 不可用时用专用 profile 启动 Chrome(登录态已持久化)"""
     try:
         urllib.request.urlopen(f"{CDP}/json/version", timeout=1)
+        wcommon.ensure_extension(9222)   # 已在跑也补一次(扩展不持久, 幂等)
         return True
     except Exception:
         pass
@@ -744,6 +745,7 @@ def ensure_chrome():
         try:
             ur.urlopen(f"{CDP}/json/version", timeout=1)
             log("Chrome 已自动启动(专用profile)")
+            wcommon.ensure_extension(9222)   # CDP 就绪后加载罗盘插件
             return True
         except Exception:
             continue
