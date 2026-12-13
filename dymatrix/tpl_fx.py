@@ -419,10 +419,11 @@ def _main_image(prod_dir):
 
 
 def _build_image_segment(out, prod_dir, rng, pid, idx):
-    """无安全视频素材的兜底段：商品主图 Ken Burns 动画（约10-14s，无声）。
+    """无安全视频素材的兜底段：商品主图全程动态动画（约10-14s，无声）。
 
-    2-3 个镜头（推近/拉远/横移各随机），每镜头 5-7s，再叠加镜像/色调/噪点变形，
-    与视频素材段同样的防查重思路。
+    2-3 个镜头，每镜头全程叠加：慢呼吸 + 快速变大缩小 + 左右漂浮/上下跳动，
+    缩放一直在 1.02~1.27 之间变化（不再推拉到位就停），降低静态图判违规风险。
+    镜头间靠 基础缩放/四路相位/镜像/色调/噪点 区分，延续防查重思路。
     """
     img_path = _main_image(prod_dir)
     img = _imread(img_path)
@@ -437,26 +438,33 @@ def _build_image_segment(out, prod_dir, rng, pid, idx):
         per = [need // nseg] * nseg
         per[-1] += need - sum(per)
         for nd in per:
-            mode = rng.choice(['in', 'out', 'pan'])
-            z0, z1 = ((1.0, 1.24) if mode == 'in' else
-                      (1.24, 1.0) if mode == 'out' else (1.1, 1.1))
+            # 每个镜头随机一组动态参数：基调缩放 + 四路不同频率/相位的运动，
+            # 保证全程都在变，且镜头之间观感不同（防查重）。
+            zbase = rng.uniform(1.10, 1.15)        # 镜头基调缩放
+            ph_b = rng.uniform(0, 2 * math.pi)     # 慢呼吸相位
+            ph_p = rng.uniform(0, 2 * math.pi)     # 快速脉冲相位
+            ph_x = rng.uniform(0, 2 * math.pi)     # 左右漂浮相位
+            ph_y = rng.uniform(0, 2 * math.pi)     # 上下跳动相位
             p = {'mirror': rng.random() < 0.5,
                  'gain': [rng.uniform(0.94, 1.06) for _ in range(3)],
                  'noise': rng.uniform(0, 1.8)}
-            src = cv2.flip(img, 1) if (p['mirror'] and mode != 'pan') else img
+            src = cv2.flip(img, 1) if p['mirror'] else img
             for k in range(nd):
-                t = k / max(1, nd - 1)
-                z = z0 + (z1 - z0) * t
+                t = k / _FPS                       # 真实秒数，与帧率无关
+                # 全程持续动态：慢呼吸(约2.6s) + 快速变大缩小(约0.8s)
+                breath = 0.05 * math.sin(2 * math.pi * t / 2.6 + ph_b)
+                pulse = 0.05 * math.sin(2 * math.pi * t / 0.8 + ph_p)
+                z = max(1.02, zbase + breath + pulse)   # 约 1.02~1.25，全程在动
                 s = max(_W / iw, _H / ih) * z
                 nw, nh = int(iw * s + 0.5), int(ih * s + 0.5)
                 im = cv2.resize(src, (nw, nh),
                                 interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_CUBIC)
-                if mode == 'pan':
-                    x0 = int((nw - _W) * (0.5 + 0.4 * (t - 0.5)))
-                else:
-                    x0 = (nw - _W) // 2
-                x0 = max(0, min(nw - _W, x0))
-                y0 = (nh - _H) // 2
+                # 左右漂浮 + 上下跳动：两轴不同频率，永不静止
+                rx, ry = nw - _W, nh - _H
+                fx = 0.5 + 0.34 * math.sin(2 * math.pi * t / 1.7 + ph_x)
+                fy = 0.5 + 0.28 * math.sin(2 * math.pi * t / 1.1 + ph_y)
+                x0 = max(0, min(rx, int(rx * fx)))
+                y0 = max(0, min(ry, int(ry * fy)))
                 fr = im[y0:y0 + _H, x0:x0 + _W]
                 if p['gain'] is not None:
                     fr = np.clip(fr.astype(np.float32) *
@@ -706,18 +714,9 @@ def _write_tpl(tpl_path, writer, screen, x0, y0, x1, y1, hsv_range=None):
         ok, fr = cap.read()
         if not ok:
             break
-        t = i / src_fps  # 真实时间（秒），与帧率无关，保证缩放节奏一致
-        # 商品图全程持续动态，避免"静态图"被判违规：
-        #   慢呼吸(约2.6s) + 快速变大缩小(约0.85s) + 中心漂浮/跳动
-        # 基础放大保证 >=1，放大后再裁剪，永不露黑边。
-        breath = 0.08 * math.sin(2 * math.pi * t / 2.6)
-        pulse = 0.05 * math.sin(2 * math.pi * t / 0.85 + 0.6)
-        zoom = max(1.01, 1.14 + breath + pulse)   # 约 1.02~1.27，全程变化
+        zoom = 1.0 + 0.06 * min(1.0, (i / src_fps) / 5.2)
         zim = cv2.resize(screen, (int(sw * zoom), int(sh * zoom)))
-        rx, ry = zim.shape[1] - sw, zim.shape[0] - sh
-        fx = 0.5 + 0.32 * math.sin(2 * math.pi * t / 3.3)          # 左右漂浮
-        fy = 0.5 + 0.28 * math.sin(2 * math.pi * t / 2.1 + 1.0)    # 上下跳动
-        zx, zy = int(rx * fx), int(ry * fy)
+        zx, zy = (zim.shape[1] - sw) // 2, (zim.shape[0] - sh) // 2
         prod = zim[zy:zy + sh, zx:zx + sw]
         roi = fr[y0:y1, x0:x1]
         hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
