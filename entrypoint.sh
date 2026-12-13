@@ -4,6 +4,7 @@ set -e
 
 export DISPLAY=:99
 export XP_APP_DIR=/data/xuanpin
+export XP_DATA_DIR=/data/xuanpin
 export XP_PROFILE=/data/xuanpin/chrome-profile
 export XP_XLSX=/data/选品结果.xlsx
 export XP_OUT_ROOT=/data/素材
@@ -12,13 +13,21 @@ export DYM_CHROME=/usr/bin/google-chrome-stable
 export DYM_DATA_DIR=/data/dymatrix
 export PIPE_DATA_DIR=/data
 
-mkdir -p /data/xuanpin /data/dymatrix /data/素材 /data/logs
+mkdir -p /data/xuanpin /data/xuanpin/compass-accounts /data/dymatrix /data/素材 /data/logs
 
 # 首次启动: 把违规词表/类目映射等默认资源复制到持久化目录(已存在则不覆盖, 保留用户编辑)
 for f in cat_ids.json 下载违规词.json 选品违规词.json; do
   if [ -f "/app/xuanpin/$f" ] && [ ! -f "/data/xuanpin/$f" ]; then
     cp "/app/xuanpin/$f" "/data/xuanpin/$f"
     echo "[init] 已复制默认资源: $f"
+  fi
+done
+
+# 罗盘多账号配置/配额种子(持久化到 /data/xuanpin, 容器重建不丢；已存在则不覆盖)
+for f in compass_accounts.json compass_quota.json; do
+  if [ -f "/app/xuanpin/$f" ] && [ ! -f "/data/xuanpin/$f" ]; then
+    cp "/app/xuanpin/$f" "/data/xuanpin/$f"
+    echo "[init] 已复制罗盘账号配置: $f"
   fi
 done
 

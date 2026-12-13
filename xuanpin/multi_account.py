@@ -15,9 +15,25 @@ import urllib.request
 
 import wcommon
 
-ACC_ROOT = os.path.join(wcommon.HERE, "compass-accounts")
-ACC_JSON = os.path.join(wcommon.HERE, "compass_accounts.json")
-QUOTA_FILE = os.path.join(wcommon.HERE, "compass_quota.json")   # 按账号记录剩余配额
+# 持久化目录: 容器里统一放 /data/xuanpin（data 卷, 重建容器不丢）。
+# 判定依据: 容器里存在 /data/dymatrix；本机开发没有则回退到源码目录(wcommon.HERE)。
+# 用 XP_DATA_DIR 可显式覆盖(与 entrypoint.sh 的 XP_DATA_DIR 一致)。
+def _data_dir():
+    env = (os.environ.get("XP_DATA_DIR") or "").strip()
+    if env and os.path.isdir(env):
+        return env
+    # 容器(Linux)里固定用 /data/xuanpin；Windows 本机开发不走这里。
+    if os.name != "nt" and os.path.isdir("/data/dymatrix"):
+        d = "/data/xuanpin"
+        os.makedirs(d, exist_ok=True)
+        return d
+    return wcommon.HERE
+
+
+DATA_DIR = _data_dir()
+ACC_ROOT = os.path.join(DATA_DIR, "compass-accounts")
+ACC_JSON = os.path.join(DATA_DIR, "compass_accounts.json")
+QUOTA_FILE = os.path.join(DATA_DIR, "compass_quota.json")   # 按账号记录剩余配额
 QUOTA_DAILY = 200        # 罗盘每日视频配额
 MAIN_NAME = "账号1(主浏览器)"   # 账号1 的统一名称(界面/配额记录/切换器共用)
 BASE_PORT = 9223          # 账号2 起的 CDP 端口(9222 留给主浏览器)
@@ -70,7 +86,7 @@ def remove_account(name):
 
 def main_account():
     """账号1 = 主浏览器记录(与「环境部署」共用 chrome-profile 和 9222 端口)"""
-    profile = os.environ.get("XP_PROFILE") or os.path.join(wcommon.HERE, "chrome-profile")
+    profile = os.environ.get("XP_PROFILE") or os.path.join(DATA_DIR, "chrome-profile")
     return {"name": MAIN_NAME, "profile": profile, "port": 9222, "main": True}
 
 
