@@ -296,9 +296,9 @@ def get_settings():
     # 发布后是否暂停千川计划: 直接读 dymatrix/config.json 的 flow.auto_pause
     try:
         with open(os.path.join(DM_DIR, "config.json"), encoding="utf-8") as f:
-            out["flow_auto_pause"] = bool(json.load(f).get("flow", {}).get("auto_pause", True))
+            out["flow_auto_pause"] = bool(json.load(f).get("flow", {}).get("auto_pause", False))
     except Exception:
-        out["flow_auto_pause"] = True
+        out["flow_auto_pause"] = False
     return JSONResponse(out)
 
 
@@ -380,22 +380,24 @@ def save_settings(r: SettingsReq):
 
 
 # ---- 违规词管理(可视化: 一行一个词) ----
-# 生效文件: 采集代码 APP_DIR=/app/xuanpin, 实际读 XP_DIR 下的这两份 json;
-# 容器内 /data/xuanpin 是启动时复制的副本, 这里同步写两份保持一致。
+# 容器内唯一权威来源是 /data/xuanpin（持久化卷）；源码目录仅作首次种子/本地开发兜底。
+# 采集进程由 entrypoint 的 XP_BANNED_JSON / XP_VIOLATION_JSON 指向同一份文件。
 WORD_FILES = {
-    "download": ("下载违规词.json", "视频文案/作者名违规词（采集下载阶段）"),
-    "selection": ("选品违规词.json", "商品标题违规词（选品阶段）"),
+    "download": ("下载违规词.json", "视频文案/作者名违规词（采集下载阶段）", "XP_BANNED_JSON"),
+    "selection": ("选品违规词.json", "商品标题违规词（选品阶段）", "XP_VIOLATION_JSON"),
 }
 
 
 def _word_path(kind):
-    fname = WORD_FILES.get(kind, WORD_FILES["download"])[0]
-    return fname
+    fname, _label, env_key = WORD_FILES.get(kind, WORD_FILES["download"])
+    return os.environ.get(env_key) or os.path.join(DATA, "xuanpin", fname)
 
 
 def _read_words(kind):
-    fname = _word_path(kind)
-    candidates = [os.path.join(XP_DIR, fname), os.path.join(DATA, "xuanpin", fname)]
+    fname = WORD_FILES.get(kind, WORD_FILES["download"])[0]
+    # 先读持久化文件；旧部署尚未生成时回退到镜像/源码里的种子。
+    candidates = list(dict.fromkeys([
+        _word_path(kind), os.path.join(DATA, "xuanpin", fname), os.path.join(XP_DIR, fname)]))
     for p in candidates:
         if os.path.exists(p):
             try:
@@ -412,7 +414,7 @@ def get_words():
         "ok": True,
         "words": {k: _read_words(k) for k in WORD_FILES},
         "labels": {k: v[1] for k, v in WORD_FILES.items()},
-        "live_dir": XP_DIR,
+        "live_dir": os.path.dirname(_word_path("download")),
     })
 
 
@@ -434,16 +436,30 @@ def save_words(r: WordsReq):
 
     payload = {"download": parse(r.download), "selection": parse(r.selection)}
     written = []
-    # 生效文件 /app/xuanpin + 副本 /data/xuanpin 都写
-    for base in (XP_DIR, os.path.join(DATA, "xuanpin")):
+    # 先原子写持久化文件；这是采集进程实际读取的权威文件。
+    for kind, words in payload.items():
+        path = _word_path(kind)
         try:
-            os.makedirs(base, exist_ok=True)
-            for kind, words in payload.items():
-                with open(os.path.join(base, _word_path(kind)), "w", encoding="utf-8") as f:
-                    json.dump(words, f, ensure_ascii=False, indent=2)
-            written.append(base)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            tmp = path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(words, f, ensure_ascii=False, indent=2)
+            os.replace(tmp, path)
+            written.append(path)
         except Exception as e:
-            return {"ok": False, "error": f"写入 {base} 失败: {e}"}
+            return {"ok": False, "error": f"写入 {path} 失败: {e}"}
+    # 本地开发/旧命令兼容：源码目录可写时同步一份，失败不影响持久化结果。
+    for kind, words in payload.items():
+        path = os.path.join(XP_DIR, WORD_FILES[kind][0])
+        if os.path.abspath(path) in {os.path.abspath(p) for p in written}:
+            continue
+        try:
+            tmp = path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(words, f, ensure_ascii=False, indent=2)
+            os.replace(tmp, path)
+        except OSError:
+            pass
     return {"ok": True, "counts": {k: len(v) for k, v in payload.items()},
             "written": written}
 

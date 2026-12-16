@@ -457,7 +457,7 @@ def _one_by_one_run(page, acc, ledger, cfg, products, pool, flow, seq):
             res = step2.run(
                 _cur_page(), acc, ledger, cfg, [p], pool=pool,
                 pause_fn=_make_pause_one(pool, acc, ledger, seq)
-                if flow.get("auto_pause", True) else None,
+                if flow.get("auto_pause", False) else None,
                 after_fn=_hide_pid,
                 hide_on_fail_fn=_hide_pid,   # 计划建不成也隐藏（避免公开违规）
                 ready_wait_sec=600,          # 千川侧授权同步：最多等 10 分钟
@@ -820,7 +820,7 @@ def run_step(step_name, seqs, cfg, pid=None, day=None):
                         # 阶段2：按发布顺序逐条 千川建计划→暂停→该作品设私密
                         flow = dict(cfg.get("flow") or {})
                         flow.setdefault("auto_qc", True)
-                        flow.setdefault("auto_pause", True)
+                        flow.setdefault("auto_pause", False)
                         flow.setdefault("auto_hide", True)
                         # ---- 逐条发布模式（账号管理里按号开启）----
                         # 有些号发完作品没多久就被判违规扣健康分 → 改成一条一条走：
@@ -1083,7 +1083,7 @@ def run_step(step_name, seqs, cfg, pid=None, day=None):
                         # 补建千川：只做 建计划→传视频→传素材→暂停，不碰抖音发布。
                         # 不受每日发布条数限制，也没有日期限制（默认回看 7 天）
                         flow = dict(cfg.get("flow") or {})
-                        flow.setdefault("auto_pause", True)
+                        flow.setdefault("auto_pause", False)
                         want = [x.strip() for x in str(pid or "").split(",")
                                 if x.strip()]
                         rows_qc = pending_qc(ledger, seq, only_pids=want or None,
@@ -1186,11 +1186,11 @@ def run_step(step_name, seqs, cfg, pid=None, day=None):
                                           pool=pool,
                                           pause_fn=_make_pause_one(
                                               pool, acc, ledger, seq)
-                                          if flow.get("auto_pause", True)
+                                          if flow.get("auto_pause", False)
                                           else None,
                                           after_fn=_hide_pid,
                                           before_fn=_unhide_one)
-                        if flow.get("auto_pause", True):
+                        if flow.get("auto_pause", False):
                             if not qc_ok:
                                 print("    [跳过暂停] 一个计划都没建成"
                                       "（未登录、网络不通或页面加载失败），"
@@ -1252,7 +1252,7 @@ def run_step(step_name, seqs, cfg, pid=None, day=None):
         if step_name == "publish" and sweep_jobs:
             flow_s = dict(cfg.get("flow") or {})
             flow_s.setdefault("auto_qc", True)
-            flow_s.setdefault("auto_pause", True)
+            flow_s.setdefault("auto_pause", False)
             flow_s.setdefault("auto_hide", True)
             print("\n=== 收尾阶段 1/3：逐账号检查千川待补建商品 ===")
             for job in sweep_jobs:

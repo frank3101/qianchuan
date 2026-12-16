@@ -12,6 +12,9 @@ export XP_CHROME=/usr/bin/google-chrome-stable
 export DYM_CHROME=/usr/bin/google-chrome-stable
 export DYM_DATA_DIR=/data/dymatrix
 export PIPE_DATA_DIR=/data
+# 违规词以持久化目录为唯一权威来源，避免重新拉镜像后回到旧词表
+export XP_BANNED_JSON=/data/xuanpin/下载违规词.json
+export XP_VIOLATION_JSON=/data/xuanpin/选品违规词.json
 
 mkdir -p /data/xuanpin /data/xuanpin/compass-accounts /data/dymatrix /data/素材 /data/logs
 
