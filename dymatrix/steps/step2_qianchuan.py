@@ -190,59 +190,64 @@ def run(page, account, ledger, cfg, products, pool=None, pause_fn=None,
             else:
                 _goto_create(page, create_url)
             title = _qc_title(ledger, cfg, pid, p)
-            vids = _upload_materials(cfg, p)     # 该商品全部素材视频
-            if plan_type == accounts_mgr.QC_PLAN_CHENGFANG:
-                vids = vids[:10]                 # 乘方按视频1~视频10上传
-            # 2026-11-25 用户规则：逐条改公开——建这条计划前才把该商品
-            # 作品改回公开，建完（after_fn）立刻隐藏，再轮下一条。
-            # 乘方在添加商品前公开，确保商品可搜索/可添加。
-            if before_fn and plan_type == accounts_mgr.QC_PLAN_CHENGFANG:
-                try:
-                    before_fn(pid)
-                except Exception as e_b:
-                    print(f"    [改公开失败] {pid}: {str(e_b)[:120]}")
-            display_id = _add_product(page, pid)
-            if plan_type == accounts_mgr.QC_PLAN_CHENGFANG:
-                # 乘方：添加自选素材 -> 添加视频 -> 上传视频1~10，
-                # 不从「我的视频」选择主页作品，也不设置全域的日预算/商品下拉。
+            vids = _upload_materials(cfg, p)     # 该商品全部素材视频（全域/乘方一致）
+            display_id = _add_product(page, pid)  # 添加商品及搜不到/已存在/不可投处理完全共用
+            is_cf = plan_type == accounts_mgr.QC_PLAN_CHENGFANG
+            if is_cf:
+                # 乘方唯一多出的一步：添加商品 → 添加自选素材（弹窗）
                 _open_chengfang_materials(page)
-                n_ok = _upload_videos(page, vids, fx_ok=False)
-                expect_n = n_ok
             else:
                 _set_budget(page, budget)
                 _material_mode(page)
                 _pick_product_dropdown(page, pid, p, alt_id=display_id)
-                if before_fn:
-                    try:
-                        before_fn(pid)
-                    except Exception as e_b:
-                        print(f"    [改公开失败] {pid}: {str(e_b)[:120]}")
+            # 2026-11-25 用户规则：逐条改公开——建这条计划前才把该商品
+            # 作品改回公开，建完（after_fn）立刻隐藏，再轮下一条。
+            if before_fn:
+                try:
+                    before_fn(pid)
+                except Exception as e_b:
+                    print(f"    [改公开失败] {pid}: {str(e_b)[:120]}")
+            if is_cf:
+                # 上传/确定与全域一致：只传素材，不从「我的视频」选主页作品
+                n_ok = _upload_videos(page, vids, fx_ok=False)
+                expect_n = n_ok
+            else:
                 fx_ok = _pick_fx_video(page, ledger, pid, title)
                 n_ok = _upload_videos(page, vids, fx_ok)
                 # 素材数 = 主页视频(选中了才+1) + 上传成功的素材
                 # （提示"尺寸比例不符"的素材是素材本身问题，不算在内）
                 expect_n = (1 if fx_ok else 0) + n_ok
-            _confirm_dialog(page)
+            _confirm_dialog(page)      # 上传「添加视频」弹窗的确定（全域/乘方一致）
             # 上传的素材一条都没成功 → 不建计划（素材本身的通病，
             # 补建也是同样结果，只是白白建个空计划）
             if n_ok <= 0:
                 _shot(page, "qc_material_missing")
                 raise RuntimeError("素材视频全部上传失败（尺寸比例不符等），"
                                    "没有可用素材，不建计划")
-            _verify_materials(page, expect_n)
             # 2026-11-24 用户规则（修正旧流程）：素材传完后不再立刻设私密，
             # 正确顺序是「添加素材 → 添加标题 → 主页始终可见 → 发布计划
             # → 暂停计划 → 隐藏作品」。隐藏放最后，计划没建成时作品仍公开，
             # 不会出现「作品已私密 → 补建判商品不可投」的死锁。
-            _set_title(page, title)
-            _visibility(page)
-            # 发布前清场改为「只隐藏不点击」：dismiss_popup 会去点
-            # 「暂不开启/关闭」等按钮，两次实测正是点完之后页面把
-            # 素材/标题/可见性整块重置的（见 _soft_dismiss 注释）
-            _soft_dismiss(page)
-            _preflight(page)      # 标题/主页可见没真正生效就不许发布
+            if is_cf:
+                # 乘方差异点：标题和主页可见也在「添加自选素材」弹窗里完成，
+                # 校验通过后点确定关闭该弹窗，再回页面核对素材并发布。
+                _set_title(page, title)
+                _visibility(page)
+                _preflight(page)
+                _confirm_material_dialog(page)
+                _verify_materials(page, expect_n)
+                _soft_dismiss(page)
+            else:
+                _verify_materials(page, expect_n)
+                _set_title(page, title)
+                _visibility(page)
+                # 发布前清场改为「只隐藏不点击」：dismiss_popup 会去点
+                # 「暂不开启/关闭」等按钮，两次实测正是点完之后页面把
+                # 素材/标题/可见性整块重置的（见 _soft_dismiss 注释）
+                _soft_dismiss(page)
+                _preflight(page)      # 标题/主页可见没真正生效就不许发布
             if real:
-                _publish_plan(page, title)
+                _publish_plan(page, title, title_recheck=not is_cf)
                 ledger.log(account["seq"], "step2_publish_plan", True,
                            f"pid={pid} 类型={plan_label} 预算={budget if plan_type == accounts_mgr.QC_PLAN_QUANYU else '默认'} "
                            f"素材视频={len(vids)}条 特效={1 if plan_type == accounts_mgr.QC_PLAN_QUANYU else 0} "
@@ -468,7 +473,8 @@ def run(page, account, ledger, cfg, products, pool=None, pause_fn=None,
                 try:
                     page.reload(wait_until="domcontentloaded")
                     page.wait_for_timeout(8000)
-                    _ensure_qc_list(page)
+                    if plan_type == accounts_mgr.QC_PLAN_QUANYU:
+                        _ensure_qc_list(page)   # 乘方无全域列表标签，直接重新进首页
                 except Exception:
                     pass    # reload 失败也无妨：下一轮会完整重新导航
                 create_url = ""
@@ -887,10 +893,11 @@ def _open_create_page(page):
 
 
 def _open_chengfang_page(page):
-    """千川首页 -> 顶部「乘方」-> 左侧「商品乘方」创建页。
+    """千川首页 -> 顶部「乘方」-> 左侧「商品乘方」创建页（乘方专用入口）。
 
-    乘方是独立产品线，不能走竞价投放/全域投放 URL。每个商品都从首页
-    重新进入，避免上一条计划表单残留导致串商品/串素材。
+    乘方与全域只有入口不同：进到「商品乘方」后，添加商品、素材上传、
+    标题/主页可见、发布等逻辑全部与全域共用同一套函数。每个商品都从
+    首页重新进入，避免上一条计划表单残留导致串商品/串素材。
     """
     print("    [千川] 打开千川 -> 乘方 -> 商品乘方")
     _goto(page, HOME_URL)
@@ -908,30 +915,48 @@ def _open_chengfang_page(page):
         except Exception:
             raise QcNotLoggedIn(
                 f"千川工作台没加载出来（多半未登录或被风控）：{page.url[:80]}")
-    dismiss_popup(page)
-    _clear_blockers(page)
-    clicked = page.evaluate(r"""() => {
-        const vis = e => { const r = e.getBoundingClientRect();
-                           return r.width > 1 && r.height > 1; };
-        const cands = [...document.querySelectorAll('a,button,div,span')]
-            .filter(e => vis(e) && (e.textContent || '').trim().startsWith('乘方')
-                && (e.textContent || '').trim().length < 20);
-        if (!cands.length) return false;
-        cands.sort((a, b) => {
-            const ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect();
-            return ra.width * ra.height - rb.width * rb.height;
-        })[0].click();
-        return true;
-    }""")
-    if not clicked:
-        raise RuntimeError("千川首页找不到顶部「乘方」入口")
-    page.get_by_text("商品乘方", exact=True).first.wait_for(timeout=45000)
-    page.get_by_text("商品乘方", exact=True).first.click(timeout=30000)
-    page.get_by_text("添加商品", exact=True).first.wait_for(timeout=60000)
-    hide_drawer(page)
-    dismiss_popup(page)
-    print(f"    [千川] 乘方创建页就绪 url={page.url[:90]}")
-    return page.url
+    last_err = None
+    for attempt in (1, 2):
+        try:
+            dismiss_popup(page)
+            _clear_blockers(page)
+            clicked = page.evaluate(r"""() => {
+                const vis = e => { const r = e.getBoundingClientRect();
+                                   return r.width > 1 && r.height > 1; };
+                const cands = [...document.querySelectorAll('a,button,div,span')]
+                    .filter(e => vis(e) && (e.textContent || '').trim().startsWith('乘方')
+                        && (e.textContent || '').trim().length < 20);
+                if (!cands.length) return false;
+                cands.sort((a, b) => {
+                    const ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect();
+                    return ra.width * ra.height - rb.width * rb.height;
+                })[0].click();
+                return true;
+            }""")
+            if not clicked:
+                raise RuntimeError("千川首页找不到顶部「乘方」入口")
+            cf_entry = page.get_by_text("商品乘方", exact=True) \
+                .locator("visible=true").first
+            cf_entry.wait_for(timeout=45000)
+            cf_entry.click(timeout=30000)
+            page.get_by_text("添加商品", exact=True) \
+                .locator("visible=true").first.wait_for(timeout=60000)
+            hide_drawer(page)
+            dismiss_popup(page)
+            print(f"    [千川] 乘方创建页就绪 url={page.url[:90]}")
+            return page.url
+        except Exception as e:
+            last_err = e
+            if attempt == 2:
+                break
+            print(f"    [千川] 进乘方创建页失败（{str(e)[:90]}）→ 清障后重试")
+            try:
+                _clear_blockers(page)
+                _goto(page, HOME_URL, wait_sec=4000)
+            except Exception:
+                pass
+    raise RuntimeError(
+        f"进乘方创建页失败（清障重试后仍不行）：{str(last_err)[:160]}")
 
 
 def _aavid(url):
@@ -1390,11 +1415,25 @@ def _material_mode(page):
 
 
 def _open_chengfang_materials(page):
-    """乘方素材入口：添加自选素材 -> 弹窗里的「添加视频」页签。"""
-    page.get_by_text("添加自选素材", exact=True).first.click(timeout=T)
+    """乘方素材入口（比全域多出的一步）：
+    添加商品后 -> 添加自选素材（弹窗）-> 添加视频（上传弹窗）。
+    后续上传/等待/确定直接复用全域逻辑。"""
+    guide_killer.kill(page)
+    btn = page.get_by_text("添加自选素材", exact=True) \
+        .locator("visible=true").first
+    try:
+        btn.wait_for(state="visible", timeout=T)
+    except Exception:
+        raise RuntimeError("乘方创建页找不到「添加自选素材」按钮")
+    btn.click(timeout=T)
     page.wait_for_timeout(1800)
-    page.get_by_text("添加视频", exact=True).first.wait_for(timeout=30000)
-    page.get_by_text("添加视频", exact=True).first.click(timeout=T)
+    av = page.get_by_text("添加视频", exact=True) \
+        .locator("visible=true").first
+    try:
+        av.wait_for(state="visible", timeout=30000)
+    except Exception:
+        raise RuntimeError("乘方「添加自选素材」弹窗里找不到「添加视频」入口")
+    av.click(timeout=T)
     page.wait_for_timeout(1200)
     # _upload_videos 会继续点「上传视频」并注入文件，保持与全域一致的上传/等待逻辑
 
@@ -1705,32 +1744,155 @@ def _wait_upload_done(page, vids):
                        f"进行中 {n_run}（共 {n}）")
 
 
+def _visible_leaf(page, text):
+    """页面上是否存在文本恰好等于 text 的可见叶子元素。"""
+    try:
+        return bool(page.evaluate(r"""(t) => {
+            const vis = e => { const r = e.getBoundingClientRect();
+                               return r.width > 1 && r.height > 1; };
+            return [...document.querySelectorAll('*')].some(e =>
+                e.childElementCount === 0 && vis(e)
+                && (e.textContent || '').trim() === t);
+        }""", text))
+    except Exception:
+        return False
+
+
+def _click_confirm_near(page, anchors):
+    """点与 anchors 文本同一弹窗内的「确定」按钮。
+
+    乘方存在父子两层弹窗（添加自选素材 > 添加视频），两层都可能有
+    「确定」。按弹窗内的特征文字向上找到所在弹窗容器，再点容器里
+    最后一个可见的确定，避免点错层。找不到时退回页面最后一个可见确定。"""
+    try:
+        return bool(page.evaluate(r"""(anchors) => {
+            const vis = e => { const r = e.getBoundingClientRect();
+                               return r.width > 1 && r.height > 1; };
+            const txt = e => (e.textContent || '').trim();
+            for (const a of anchors) {
+                const anchor = [...document.querySelectorAll('*')].find(e =>
+                    e.childElementCount === 0 && vis(e) && txt(e) === a);
+                if (!anchor) continue;
+                let scope = anchor;
+                for (let i = 0; scope && i < 14; i++) {
+                    scope = scope.parentElement;
+                    if (!scope || scope === document.body) break;
+                    const btns = [...scope.querySelectorAll('button')].filter(b =>
+                        vis(b) && /^确\s*定$/.test(txt(b)));
+                    if (btns.length) {
+                        btns[btns.length - 1].click();
+                        return true;
+                    }
+                }
+            }
+            const all = [...document.querySelectorAll('button')].filter(b =>
+                vis(b) && /^确\s*定$/.test(txt(b)));
+            if (all.length) {
+                all[all.length - 1].click();
+                return true;
+            }
+            return false;
+        }""", list(anchors)))
+    except Exception:
+        return False
+
+
+def _upload_dialog_open(page):
+    """上传视频弹窗是否仍然开着。
+    只看上传弹窗特有的「点击上传」或「已选择 N/500」，不把乘方父弹窗
+    「添加自选素材」里的其它已选择计数误判成上传弹窗没关。"""
+    if _visible_leaf(page, "点击上传"):
+        return True
+    try:
+        return bool(re.search(r"已选择\s*\d+\s*/\s*500", page.inner_text("body")))
+    except Exception:
+        return False
+
+
 def _confirm_dialog(page):
+    """上传视频弹窗：点本弹窗内的确定关闭（全域/乘方共用）。
+
+    乘方外面还套着「添加自选素材」弹窗，它也有一个确定；必须按
+    「点击上传」定位上传弹窗自己的确定。上传弹窗关了就算完成，
+    不能继续点父弹窗的确定——乘方的标题/主页可见还要在父弹窗里填。"""
     m = re.search(r"已选择\s*(\d+)\s*/", page.inner_text("body"))
     if m:
         print(f"    [千川] 点击确定（当前已选择 {m.group(1)} 个）")
-    btn = page.locator("button", has_text="确定") \
-        .locator("visible=true").first
-    btn.click(timeout=T)
+    if not _click_confirm_near(page, ("点击上传",)):
+        btn = page.locator("button", has_text="确定") \
+            .locator("visible=true").last
+        btn.click(timeout=T)
     page.wait_for_timeout(3000)
-    # 可能弹出二次确认弹窗（如「素材转码中」提示），有就再点一次确定
-    for _ in range(2):
-        try:
-            b2 = page.locator("button", has_text="确定") \
-                .locator("visible=true")
-            if b2.count() > 0:
-                txt = page.inner_text("body")
-                if "已选择" not in txt:      # 主弹窗已关，只剩确认弹窗
-                    b2.first.click(timeout=3000)
-                    print("    [千川] 处理二次确认弹窗")
-                    page.wait_for_timeout(2500)
-                    continue
-        except Exception:
-            pass
-        break
-    body = page.inner_text("body")
-    if "已选择" in body:
+    # 可能弹出二次确认弹窗（如「素材转码中」提示）：上传弹窗还在就再点。
+    # 二次确认层比上传弹窗更靠后（DOM 最后），点最后一个可见确定；
+    # 乘方父弹窗排在上传弹窗之前，不会误点到父弹窗的确定。
+    for _ in range(3):
+        if not _upload_dialog_open(page):
+            break
+        if not _click_last_visible_confirm(page):
+            break
+        print("    [千川] 处理二次确认弹窗")
+        page.wait_for_timeout(2500)
+    if _upload_dialog_open(page):
+        _shot(page, "qc_upload_dialog_stuck")
         raise RuntimeError("视频弹窗未关闭（确定可能没点中）")
+
+
+def _click_last_visible_confirm(page):
+    """点 DOM 中最后一个可见的「确定」按钮（最上层弹窗的确定）。"""
+    try:
+        return bool(page.evaluate(r"""() => {
+            const vis = e => { const r = e.getBoundingClientRect();
+                               return r.width > 1 && r.height > 1; };
+            const all = [...document.querySelectorAll('button')].filter(b =>
+                vis(b) && /^确\s*定$/.test((b.textContent || '').trim()));
+            if (!all.length) return false;
+            all[all.length - 1].click();
+            return true;
+        }"""))
+    except Exception:
+        return False
+
+
+def _chengfang_dialog_open(page):
+    """乘方「添加自选素材」弹窗是否还在。
+    弹窗特征是同时存在「添加标题/主页始终可见」和可见的「确定」按钮；
+    弹窗关闭后即使页面仍展示同名文字，没有弹窗的确定按钮也不算开着。"""
+    try:
+        return bool(page.evaluate(r"""() => {
+            const vis = e => { const r = e.getBoundingClientRect();
+                               return r.width > 1 && r.height > 1; };
+            const leaves = [...document.querySelectorAll('*')].filter(e =>
+                e.childElementCount === 0 && vis(e));
+            const hasMarker = leaves.some(e => {
+                const t = (e.textContent || '').trim();
+                return t === '添加标题' || t === '主页始终可见';
+            });
+            if (!hasMarker) return false;
+            return [...document.querySelectorAll('button')].some(b => vis(b)
+                && /^确\s*定$/.test((b.textContent || '').trim()));
+        }"""))
+    except Exception:
+        return False
+
+
+def _confirm_material_dialog(page):
+    """乘方：在「添加自选素材」弹窗里填完标题/主页可见后点确定关闭。
+    必须确认弹窗真的关了才继续，否则发布计划会被弹窗挡住。"""
+    guide_killer.kill(page)
+    for i in range(3):
+        if not _click_confirm_near(page, ("添加标题", "主页始终可见")):
+            break
+        page.wait_for_timeout(3000)
+        if not _chengfang_dialog_open(page):
+            print("    [千川] 乘方自选素材弹窗已确定关闭")
+            return
+        print(f"    [千川] 乘方自选素材弹窗还在，再点一次确定（{i + 1}/3）…")
+    if _chengfang_dialog_open(page):
+        _shot(page, "qc_chengfang_dialog_stuck")
+        raise RuntimeError("乘方「添加自选素材」弹窗点确定后没关闭"
+                           "（标题/主页可见可能未提交），不发布")
+    print("    [千川] 乘方自选素材弹窗已确定关闭")
 
 
 def _verify_materials(page, expect_n):
@@ -1789,8 +1951,8 @@ _TITLE_STATE_JS = r"""() => {
                        return r.width > 1 && r.height > 1; };
     const area = e => { const r = e.getBoundingClientRect();
                         return r.width * r.height; };
-    const hasInput = () => !!document.querySelector(
-        "input[placeholder*='标题'],textarea[placeholder*='标题']");
+    const hasInput = () => [...document.querySelectorAll(
+        "input[placeholder*='标题'],textarea[placeholder*='标题']")].some(vis);
     // 锚点：「添加标题」按钮（取面积最小的可见元素，避免抓到整块容器）
     const anchors = [...document.querySelectorAll('*')].filter(e =>
         e.childElementCount <= 1 && vis(e)
@@ -2038,12 +2200,14 @@ def _set_title(page, title):
         print(f"    [千川] 标题已在（已添加 {st['n']}/30），跳过")
         return
     inp = page.locator(
-        "input[placeholder*='标题'], textarea[placeholder*='标题']").first
+        "input[placeholder*='标题'], textarea[placeholder*='标题']") \
+        .locator("visible=true").first
     # 输入框没展开就先点「添加标题」
     if not st["hasInput"]:
         for attempt in range(3):
             try:
-                page.get_by_text("添加标题", exact=True).first.click(timeout=6000)
+                page.get_by_text("添加标题", exact=True) \
+                    .locator("visible=true").first.click(timeout=6000)
             except Exception:
                 page.get_by_text("添加标题").first.click(timeout=T)
             page.wait_for_timeout(1200)
@@ -2068,12 +2232,34 @@ def _set_title(page, title):
         elif how == "blur":
             page.keyboard.press("Tab")
         else:
+            # 只点离标题输入框最近的提交按钮；乘方弹窗底部还有个主「确定」，
+            # 距离很远，绝不能误点它把整个弹窗关了（主页可见还没选）
             page.evaluate(r"""() => {
-                const vis = e => e.getBoundingClientRect().width > 1;
+                const vis = e => { const r = e.getBoundingClientRect();
+                                   return r.width > 1 && r.height > 1; };
+                const inp = [...document.querySelectorAll(
+                    "input[placeholder*='标题'],textarea[placeholder*='标题']")]
+                    .filter(vis)[0];
+                if (!inp) return;
+                const r = inp.getBoundingClientRect();
+                const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
                 const b = [...document.querySelectorAll('button')].filter(e =>
                     vis(e) && /^(确定|添加|保存|完成)$/
-                        .test(e.textContent.trim()));
-                if (b.length) b[b.length - 1].click();
+                        .test((e.textContent || '').trim()));
+                if (!b.length) return;
+                b.sort((x, y) => {
+                    const a = x.getBoundingClientRect(), c = y.getBoundingClientRect();
+                    const da = Math.abs(a.left + a.width / 2 - cx)
+                             + Math.abs(a.top + a.height / 2 - cy);
+                    const dc = Math.abs(c.left + c.width / 2 - cx)
+                             + Math.abs(c.top + c.height / 2 - cy);
+                    return da - dc;
+                });
+                const bb = b[0].getBoundingClientRect();
+                const dist = Math.abs(bb.left + bb.width / 2 - cx)
+                           + Math.abs(bb.top + bb.height / 2 - cy);
+                if (dist > 500) return;
+                b[0].click();
             }""")
         page.wait_for_timeout(1200)
         st = _title_state(page)
@@ -2119,7 +2305,7 @@ def _visibility(page):
         if attempt == 0:
             try:
                 page.get_by_text("主页始终可见", exact=True) \
-                    .first.click(timeout=T)
+                    .locator("visible=true").first.click(timeout=T)
             except Exception:
                 pass
         elif attempt == 1:
@@ -2130,7 +2316,8 @@ def _visibility(page):
             page.wait_for_timeout(1000)
             for name in ("主页可见", "主页始终可见"):
                 try:
-                    page.get_by_text(name, exact=True).first.click(timeout=4000)
+                    page.get_by_text(name, exact=True) \
+                        .locator("visible=true").first.click(timeout=4000)
                     break
                 except Exception:
                     continue
@@ -2213,19 +2400,20 @@ def _confirm_publish_popup(page):
         return False
 
 
-def _publish_plan(page, title=""):
+def _publish_plan(page, title="", title_recheck=True):
     """点发布，30 秒内判定结果——被校验拦下立刻报错，绝不无限卡等。
 
     页面校验错误形如「至少需要包含一个标题」「必须填写标题」
     「标题类型未勾选」；发布成功时「发布计划」按钮会消失（页面跳转）。
-    """
+    title_recheck=False：乘方标题/主页可见在「添加自选素材」弹窗内已经
+    preflight 校验过，弹窗关闭后页面不再展示标题计数，跳过这次读数警告。"""
     # 发布前再读一次标题（preflight 刚通过，正常必然 >=1）。
     # 2026-11-08 两次实测：显示层偶发重挂，素材/标题/可见性读数瞬间归零
     # （商品和计划名还在，页面没刷新）。用户人工验证过：这时候直接点
     # 「发布计划」照样能正常建计划——重置只是显示层，数据还在；就算真空了，
     # 页面自身校验（至少需要包含一个标题等）也会拦下，下面的 30 秒
     # 监控能读到并报错。所以这里不再中止，照点，交给页面校验兜底。
-    if title and _title_state(page)["n"] < 1:
+    if title_recheck and title and _title_state(page)["n"] < 1:
         page.wait_for_timeout(2000)
         if _title_state(page)["n"] < 1:
             _shot(page, "qc_publish_form_reset")
