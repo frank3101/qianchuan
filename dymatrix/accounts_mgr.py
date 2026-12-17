@@ -97,6 +97,44 @@ FLAG_ONE_BY_ONE = "one_by_one"      # 逐条发布：发一条 → 建计划 →
 FLAG_HEALTH_LOW = "health_low"      # 健康分不足：购物车每天 1 次、每周 3 次
 FLAG_BANNED = "banned"              # 封禁：发布/补建/演练一律跳过该号（不发布任何作品）
 
+# 千川计划类型（存在 accounts.json 的账号记录里，老账号缺省=全域投放）
+QC_PLAN_QUANYU = "quanyu"
+QC_PLAN_CHENGFANG = "chengfang"
+QC_PLAN_LABELS = {QC_PLAN_QUANYU: "全域投放", QC_PLAN_CHENGFANG: "乘方"}
+
+
+def normalize_qc_plan_type(value):
+    """把界面/历史值统一成内部计划类型；未知值安全回退全域投放。"""
+    v = str(value or "").strip().lower()
+    if v in (QC_PLAN_CHENGFANG, "乘方", "chengfang toufang"):
+        return QC_PLAN_CHENGFANG
+    return QC_PLAN_QUANYU
+
+
+def qc_plan_type(acc):
+    """该账号发布千川计划时使用的入口类型。"""
+    return normalize_qc_plan_type((acc or {}).get("qc_plan_type"))
+
+
+def qc_plan_label(acc):
+    return QC_PLAN_LABELS[qc_plan_type(acc)]
+
+
+def set_qc_plan_type(seq, value):
+    """设置账号的千川计划类型并落盘，返回是否成功。"""
+    plan_type = normalize_qc_plan_type(value)
+    rows = load_accounts()
+    for a in rows:
+        try:
+            if int(a.get("seq", 0)) != int(seq):
+                continue
+        except (TypeError, ValueError):
+            continue
+        a["qc_plan_type"] = plan_type
+        save_accounts(rows)
+        return True
+    return False
+
 
 def one_by_one(acc):
     """该账号是否开启「逐条发布 + 即时私密」模式（防作品被判违规扣健康分）。"""
@@ -177,7 +215,9 @@ def build(root, count, prefix="抖音", launchers=True):
         name = old_rec.get("name") or f"{prefix}{seq}"
         if not name.startswith(prefix) and prefix:
             name = f"{prefix}{seq}" if name.startswith("抖音") else name
-        rec = {"seq": seq, "name": name, "user_data_dir": udd}
+        rec = {"seq": seq, "name": name, "user_data_dir": udd,
+               "qc_plan_type": normalize_qc_plan_type(
+                   old_rec.get("qc_plan_type"))}
         # 保留账号级自定义设置（如 one_by_one 逐条发布模式），
         # 否则每次「生成/更新账号」都会把开关冲掉
         for k, v in old_rec.items():

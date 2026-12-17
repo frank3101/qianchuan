@@ -1376,6 +1376,9 @@ def dm_accounts_list():
                     "cart_today": cart_today,
                     "cart_week": cart_week,
                     "banned": bool(a.get("banned")),
+                    "qc_plan_type": m.normalize_qc_plan_type(
+                        a.get("qc_plan_type")),
+                    "qc_plan_label": m.qc_plan_label(a),
                     "running": _chrome_running_for(udd),
                     "logged": _acc_logged(udd),
                     "douyin_logged": s["douyin"],
@@ -1399,7 +1402,8 @@ def dm_account_add(remark: str = ""):
     udd = os.path.join(root, f"Chrome{seq}")
     os.makedirs(udd, exist_ok=True)
     rows.append({"seq": seq, "name": f"抖音{seq}",
-                 "user_data_dir": udd, "remark": remark or ""})
+                 "user_data_dir": udd, "remark": remark or "",
+                 "qc_plan_type": m.QC_PLAN_QUANYU})
     m.save_accounts(rows)
     try:  # 同步台账
         import app_settings
@@ -1484,6 +1488,17 @@ def dm_account_setflag(seq: int, key: str = "one_by_one", value: int = 0):
             break
     m.save_accounts(rows)
     return {"ok": True, "seq": seq, "key": key, "value": bool(value)}
+
+
+@app.api_route("/api/dymatrix/account/plan-type", methods=["GET", "POST"])
+def dm_account_plan_type(seq: int, value: str):
+    """设置账号级千川计划类型：quanyu=全域投放，chengfang=乘方。"""
+    m, acc = _get_acc(seq)
+    plan_type = m.normalize_qc_plan_type(value)
+    if not m.set_qc_plan_type(seq, plan_type):
+        raise HTTPException(500, "保存计划类型失败")
+    return {"ok": True, "seq": seq, "qc_plan_type": plan_type,
+            "qc_plan_label": m.QC_PLAN_LABELS[plan_type]}
 
 
 @app.api_route("/api/dymatrix/account/check", methods=["GET", "POST"])

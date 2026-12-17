@@ -643,7 +643,7 @@
       <div class="tbl-wrap tbl-scroll" id="dm-acc-scroll">
         <table class="pool"><thead><tr>
           <th style="width:90px">账号名称</th><th>备注</th><th style="width:96px">实名人</th><th style="width:76px">粉丝数</th><th style="width:90px">浏览器</th>
-          <th style="width:110px">逐条发布</th><th style="width:110px">健康分</th><th style="width:76px">封禁</th>
+          <th style="width:120px">千川计划类型</th><th style="width:110px">逐条发布</th><th style="width:110px">健康分</th><th style="width:76px">封禁</th>
           <th style="width:80px">抖音</th><th style="width:80px">千川</th></tr></thead>
           <tbody id="dm-tbody"></tbody></table>
         <div class="tbl-empty" id="dm-empty" style="padding:26px 0">（还没有账号，点「＋ 新增账号」创建第一个）</div>
@@ -1742,6 +1742,16 @@ function dmRename(seq, old){
     .then(()=>{ toast('已改名: '+n.trim()); loadDmAccounts(); loadToday(); })
     .catch(e=>toast('改名失败: '+e.message));
 }
+async function dmSetPlanType(seq, value){
+  const label = value === 'chengfang' ? '乘方' : '全域投放';
+  if(value === 'chengfang' && !confirm('把账号'+seq+' 的千川计划类型切换为「乘方」？\n之后发布/补建千川会走乘方页面；已发布过的商品不会自动切换。')) return loadDmAccounts();
+  try{
+    await api('/api/dymatrix/account/plan-type?seq='+seq+'&value='+encodeURIComponent(value));
+    toast('账号'+seq+' 已设置为：'+label);
+    loadDmAccounts();
+  }catch(e){ toast('设置失败: '+e.message); loadDmAccounts(); }
+}
+
 async function dmSetFlag(seq, on){
   try{
     if(on && !confirm('开启账号'+seq+' 的「逐条发布」模式？\n效果：发一条 → 千川建计划 → 立刻设私密 → 再发下一条，\n防作品长时间公开被判违规扣健康分。')) return;
@@ -1810,6 +1820,10 @@ async function loadDmAccounts(){
           onclick="event.stopPropagation();dmSetRealname(${a.seq})">${a.realname ? escapeHtml(a.realname) : '<span style="color:var(--sub)">填写</span>'}</span></td>
         <td>${fansCell}</td>
         <td>${a.running?'<span class="badge f">运行中</span>':'未打开'}</td>
+        <td><select onclick="event.stopPropagation()" onchange="dmSetPlanType(${a.seq},this.value)" style="width:100%;padding:4px 6px;border:1px solid var(--line);border-radius:6px;background:var(--bg,#fff);color:var(--tx)">
+          <option value="quanyu" ${(a.qc_plan_type||'quanyu')==='quanyu'?'selected':''}>全域投放</option>
+          <option value="chengfang" ${a.qc_plan_type==='chengfang'?'selected':''}>乘方</option>
+        </select></td>
         <td>${obi}</td>
         <td>${hl}</td>
         <td>${bn}</td>

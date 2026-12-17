@@ -24,6 +24,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from steps import guide_killer   # 首次引导遮罩清理（换电脑后必弹）
+import accounts_mgr  # noqa: E402  账号级千川计划类型（全域投放/乘方）
 
 T = 20000
 # 用裸域名进入：千川是单页应用，进去后前端路由自己落到工作台。
@@ -127,6 +128,9 @@ def run(page, account, ledger, cfg, products, pool=None, pause_fn=None,
     返回：建成记录列表，每项 {"pid","title","videos","built": True/False}，
           built=False 表示演练（没真提交，计划不存在）；
           另有 skip=True 表示「按规则跳过建计划」（作品要直接设私密）。"""
+    plan_type = accounts_mgr.qc_plan_type(account)
+    plan_label = accounts_mgr.QC_PLAN_LABELS[plan_type]
+    print(f"    [千川] 账号{account.get('seq')} 计划类型：{plan_label}")
     qc = cfg.setdefault("qianchuan", {})
     budget = str(qc.get("daily_budget", 100))
     real = bool((cfg.get("publish") or {}).get("confirm"))
@@ -178,29 +182,47 @@ def run(page, account, ledger, cfg, products, pool=None, pause_fn=None,
             _sleep(secs)
         pid = p["pid"]
         try:
-            if not create_url:
+            if plan_type == accounts_mgr.QC_PLAN_CHENGFANG:
+                # 乘方每次从首页重新进入，避免复用旧表单 URL 带回上一条内容
+                create_url = _open_chengfang_page(page)
+            elif not create_url:
                 create_url = _open_create_page(page)
             else:
                 _goto_create(page, create_url)
             title = _qc_title(ledger, cfg, pid, p)
             vids = _upload_materials(cfg, p)     # 该商品全部素材视频
-            display_id = _add_product(page, pid)
-            _set_budget(page, budget)
-            _material_mode(page)
-            _pick_product_dropdown(page, pid, p, alt_id=display_id)
+            if plan_type == accounts_mgr.QC_PLAN_CHENGFANG:
+                vids = vids[:10]                 # 乘方按视频1~视频10上传
             # 2026-11-25 用户规则：逐条改公开——建这条计划前才把该商品
-            # 作品改回公开，建完（after_fn）立刻隐藏，再轮下一条
-            if before_fn:
+            # 作品改回公开，建完（after_fn）立刻隐藏，再轮下一条。
+            # 乘方在添加商品前公开，确保商品可搜索/可添加。
+            if before_fn and plan_type == accounts_mgr.QC_PLAN_CHENGFANG:
                 try:
                     before_fn(pid)
                 except Exception as e_b:
                     print(f"    [改公开失败] {pid}: {str(e_b)[:120]}")
-            fx_ok = _pick_fx_video(page, ledger, pid, title)
-            n_ok = _upload_videos(page, vids, fx_ok)
+            display_id = _add_product(page, pid)
+            if plan_type == accounts_mgr.QC_PLAN_CHENGFANG:
+                # 乘方：添加自选素材 -> 添加视频 -> 上传视频1~10，
+                # 不从「我的视频」选择主页作品，也不设置全域的日预算/商品下拉。
+                _open_chengfang_materials(page)
+                n_ok = _upload_videos(page, vids, fx_ok=False)
+                expect_n = n_ok
+            else:
+                _set_budget(page, budget)
+                _material_mode(page)
+                _pick_product_dropdown(page, pid, p, alt_id=display_id)
+                if before_fn:
+                    try:
+                        before_fn(pid)
+                    except Exception as e_b:
+                        print(f"    [改公开失败] {pid}: {str(e_b)[:120]}")
+                fx_ok = _pick_fx_video(page, ledger, pid, title)
+                n_ok = _upload_videos(page, vids, fx_ok)
+                # 素材数 = 主页视频(选中了才+1) + 上传成功的素材
+                # （提示"尺寸比例不符"的素材是素材本身问题，不算在内）
+                expect_n = (1 if fx_ok else 0) + n_ok
             _confirm_dialog(page)
-            # 素材数 = 主页视频(选中了才+1) + 上传成功的素材
-            # （提示"尺寸比例不符"的素材是素材本身问题，不算在内）
-            expect_n = (1 if fx_ok else 0) + n_ok
             # 上传的素材一条都没成功 → 不建计划（素材本身的通病，
             # 补建也是同样结果，只是白白建个空计划）
             if n_ok <= 0:
@@ -222,7 +244,8 @@ def run(page, account, ledger, cfg, products, pool=None, pause_fn=None,
             if real:
                 _publish_plan(page, title)
                 ledger.log(account["seq"], "step2_publish_plan", True,
-                           f"pid={pid} 预算{budget} 素材视频={len(vids)}条 特效=1 "
+                           f"pid={pid} 类型={plan_label} 预算={budget if plan_type == accounts_mgr.QC_PLAN_QUANYU else '默认'} "
+                           f"素材视频={len(vids)}条 特效={1 if plan_type == accounts_mgr.QC_PLAN_QUANYU else 0} "
                            f"标题={title[:40]}")
                 print(f"    [千川] 计划已发布 pid={pid}")
                 # 立刻暂停刚发布的计划：后续每条要 4~5 分钟，
@@ -239,7 +262,7 @@ def run(page, account, ledger, cfg, products, pool=None, pause_fn=None,
                             pass
             else:
                 ledger.log(account["seq"], "step2_publish_plan", True,
-                           f"[演练] pid={pid} 计划已就绪未提交 素材视频={len(vids)}条")
+                           f"[演练] pid={pid} 类型={plan_label} 计划已就绪未提交 素材视频={len(vids)}条")
                 print(f"    [千川] 演练：计划就绪未提交 pid={pid}"
                       "（没真建计划 → 作品保持公开，不设私密）")
             results.append({"pid": pid, "title": title, "videos": len(vids),
@@ -863,6 +886,54 @@ def _open_create_page(page):
     raise RuntimeError(f"进创建页失败（清障重试后仍不行）：{str(last_err)[:160]}")
 
 
+def _open_chengfang_page(page):
+    """千川首页 -> 顶部「乘方」-> 左侧「商品乘方」创建页。
+
+    乘方是独立产品线，不能走竞价投放/全域投放 URL。每个商品都从首页
+    重新进入，避免上一条计划表单残留导致串商品/串素材。
+    """
+    print("    [千川] 打开千川 -> 乘方 -> 商品乘方")
+    _goto(page, HOME_URL)
+    low = page.url.lower()
+    if "passport" in low or "/login" in low:
+        raise QcNotLoggedIn(
+            "千川未登录：请先用「账号管理→打开浏览器」登录千川一次")
+    ready_js = "() => /竞价投放|^乘方/m.test(document.body?.innerText || '')"
+    try:
+        page.wait_for_function(ready_js, timeout=45000)
+    except Exception:
+        _goto(page, HOME_URL, wait_sec=12000)
+        try:
+            page.wait_for_function(ready_js, timeout=30000)
+        except Exception:
+            raise QcNotLoggedIn(
+                f"千川工作台没加载出来（多半未登录或被风控）：{page.url[:80]}")
+    dismiss_popup(page)
+    _clear_blockers(page)
+    clicked = page.evaluate(r"""() => {
+        const vis = e => { const r = e.getBoundingClientRect();
+                           return r.width > 1 && r.height > 1; };
+        const cands = [...document.querySelectorAll('a,button,div,span')]
+            .filter(e => vis(e) && (e.textContent || '').trim().startsWith('乘方')
+                && (e.textContent || '').trim().length < 20);
+        if (!cands.length) return false;
+        cands.sort((a, b) => {
+            const ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect();
+            return ra.width * ra.height - rb.width * rb.height;
+        })[0].click();
+        return true;
+    }""")
+    if not clicked:
+        raise RuntimeError("千川首页找不到顶部「乘方」入口")
+    page.get_by_text("商品乘方", exact=True).first.wait_for(timeout=45000)
+    page.get_by_text("商品乘方", exact=True).first.click(timeout=30000)
+    page.get_by_text("添加商品", exact=True).first.wait_for(timeout=60000)
+    hide_drawer(page)
+    dismiss_popup(page)
+    print(f"    [千川] 乘方创建页就绪 url={page.url[:90]}")
+    return page.url
+
+
 def _aavid(url):
     m = re.search(r"aavid=(\d+)", url or "")
     return m.group(1) if m else "?"
@@ -935,7 +1006,8 @@ def _plan_exists_in_body(body):
     if "已存在" not in body:
         return False
     return any(k in body for k in
-               ("全域推商品", "放量投放计划", "投放商品计划"))
+               ("全域推商品", "放量投放计划", "投放商品计划", "乘方计划",
+                "乘方推商品", "已存在乘方"))
 
 
 def _perm_pending(body):
@@ -1315,6 +1387,16 @@ def _material_mode(page):
             (cb || card).click();
         }""")
         page.wait_for_timeout(1500)
+
+
+def _open_chengfang_materials(page):
+    """乘方素材入口：添加自选素材 -> 弹窗里的「添加视频」页签。"""
+    page.get_by_text("添加自选素材", exact=True).first.click(timeout=T)
+    page.wait_for_timeout(1800)
+    page.get_by_text("添加视频", exact=True).first.wait_for(timeout=30000)
+    page.get_by_text("添加视频", exact=True).first.click(timeout=T)
+    page.wait_for_timeout(1200)
+    # _upload_videos 会继续点「上传视频」并注入文件，保持与全域一致的上传/等待逻辑
 
 
 def _pick_product_dropdown(page, pid, product, alt_id=""):
@@ -2266,18 +2348,20 @@ def _close_create_success(page):
         return False
 
 
-def _reload_plan_list(page):
+def _reload_plan_list(page, plan_type=accounts_mgr.QC_PLAN_QUANYU):
     """强刷计划列表页：弹窗、遮罩、陈旧 DOM 全部清零。
     误报的根治手段：最终确认只在全新加载的列表页上做。"""
     page.reload(wait_until="domcontentloaded")
     page.wait_for_timeout(6000)
-    _ensure_qc_list(page)
+    if plan_type == accounts_mgr.QC_PLAN_QUANYU:
+        _ensure_qc_list(page)
     dismiss_popup(page)
     _close_create_success(page)
-    for _ in range(2):        # 刷新后会回默认标签，重新确认「放量投放」
-        if _ensure_fangliang_tab(page):
-            break
-        page.wait_for_timeout(1500)
+    if plan_type == accounts_mgr.QC_PLAN_QUANYU:
+        for _ in range(2):        # 刷新后会回默认标签，重新确认「放量投放」
+            if _ensure_fangliang_tab(page):
+                break
+            page.wait_for_timeout(1500)
 
 
 def _clear_blockers(page):
@@ -2368,8 +2452,8 @@ def _ensure_fangliang_tab(page):
         return False
 
 
-def _goto_plan_list(page):
-    """导航到 全域投放 计划列表并切「放量投放」标签（pause 用）。
+def _goto_plan_list(page, plan_type=accounts_mgr.QC_PLAN_QUANYU):
+    """导航到对应千川计划列表并切「放量投放」标签（pause 用）。
 
     2026-11-11 实测：导航途中弹窗随时可能冒出来（创建成功弹窗 React
     回弹、授权/充值引导），任何一步被挡就超时报错。所以整段导航包在
@@ -2384,6 +2468,26 @@ def _goto_plan_list(page):
                     raise RuntimeError("千川工作台没加载出来，无法暂停计划")
             dismiss_popup(page)   # 授权失效等弹窗会挡住列表的勾选和暂停按钮
             _close_create_success(page)   # 刚建完计划的「创建成功」弹窗会盖住列表
+            if plan_type == accounts_mgr.QC_PLAN_CHENGFANG:
+                if not page.evaluate(r"""() => {
+                    const vis = e => { const r = e.getBoundingClientRect();
+                                       return r.width > 1 && r.height > 1; };
+                    const el = [...document.querySelectorAll('a,button,div,span')]
+                        .filter(e => vis(e) && (e.textContent || '').trim().startsWith('乘方')
+                            && (e.textContent || '').trim().length < 20)
+                        .sort((a, b) => a.getBoundingClientRect().width
+                            * a.getBoundingClientRect().height
+                            - b.getBoundingClientRect().width
+                            * b.getBoundingClientRect().height)[0];
+                    if (!el) return false;
+                    el.click(); return true;
+                }"""):
+                    raise RuntimeError("千川首页找不到顶部「乘方」入口")
+                page.get_by_text("商品乘方", exact=True).first.wait_for(timeout=30000)
+                page.get_by_text("商品乘方", exact=True).first.click(timeout=30000)
+                page.wait_for_timeout(2500)
+                _close_create_success(page)
+                return
             page.get_by_text("竞价投放", exact=True).first.click(timeout=45000)
             page.get_by_text("全域投放", exact=True).first.wait_for(timeout=30000)
             page.get_by_text("全域投放", exact=True).first.click(timeout=30000)
@@ -2408,7 +2512,7 @@ def _goto_plan_list(page):
             if _create_success_present(page):
                 # 弹窗反复回弹：整页刷新兜底，别带着弹窗去点暂停（会误报成功）
                 print("    [千川] 创建成功弹窗仍在，刷新列表页")
-                _reload_plan_list(page)
+                _reload_plan_list(page, plan_type)
             return
         except Exception as e:
             last_err = e
@@ -2606,7 +2710,7 @@ def _running_row_texts(page):
     }""")
 
 
-def _verify_paused(page):
+def _verify_paused(page, plan_type=accounts_mgr.QC_PLAN_QUANYU):
     """暂停后复查：还有投放中的行就再补一刀，最多 3 轮；仍不行报失败。
 
     2026-11-09 实测：点完暂停不复查会误报成功（创建成功弹窗挡住时，
@@ -2627,7 +2731,7 @@ def _verify_paused(page):
         print(f"    [千川] 复查({i + 1}/3)：仍有 {left} 个计划投放中，补点暂停…")
         if not _pause_round(page):
             # 勾不到行但状态没变：可能是列表没刷新，整页刷一次再看
-            _reload_plan_list(page)
+            _reload_plan_list(page, plan_type)
     if left:
         _shot(page, "qc_pause_fail")
         msg = (f"暂停未生效：复查 3 轮后仍有 {left} 个计划处于投放中"
@@ -2641,7 +2745,7 @@ def _verify_paused(page):
         msg += "。请手动到千川暂停这些计划，避免空耗预算"
         raise RuntimeError(msg)
     # ---- 终审：强刷列表后再数一遍，仍为 0 才报成功 ----
-    _reload_plan_list(page)
+    _reload_plan_list(page, plan_type)
     _, left = _pause_pages_and_count(page)
     if left:
         _shot(page, "qc_pause_fail")
@@ -2651,29 +2755,30 @@ def _verify_paused(page):
     print("    [千川] 复查终审：刷新后确认全部计划已暂停")
 
 
-def pause_running(page, ledger, seq):
+def pause_running(page, ledger, seq, plan_type=accounts_mgr.QC_PLAN_QUANYU):
     """每条计划建完立即执行（2026-11-10 用户指定操作）：
     表头全选框勾上 → 点批量栏「暂停」→ 复查确认。
     全选会把已暂停的计划一起选上，平台自动跳过（弹部分失败点确定即可），
     比按状态文字勾行更稳——不依赖「投放中」文字判断，每个计划都确保暂停。"""
-    pause_all(page, ledger, seq)
+    pause_all(page, ledger, seq, plan_type)
 
 
-def pause_all(page, ledger, seq):
-    """全域投放列表：表头全选 -> 点批量「暂停」-> 逐页复查确认。
+def pause_all(page, ledger, seq, plan_type=accounts_mgr.QC_PLAN_QUANYU):
+    """全域/乘方列表：表头全选 -> 点批量「暂停」-> 逐页复查确认。
     旧计划若已是「已暂停状态」会弹部分失败，点确定即可（属预期）。
     日志写「勾选 N 个投放中的计划」（N=暂停前全部页投放中的行数），
     今日统计的「计划暂停数」就靠解析这个数字。"""
-    _goto_plan_list(page)
-    # 双保险：导航完成后再验一次标签——默认落在「控成本投放」时那里
+    _goto_plan_list(page, plan_type)
+    # 双保险：全域导航完成后再验一次标签——默认落在「控成本投放」时那里
     # 是空列表，下面的「没有计划」就是误报（2026-11-13 实测）
-    if not _ensure_fangliang_tab(page):
-        page.wait_for_timeout(1500)
-        _ensure_fangliang_tab(page)
+    if plan_type == accounts_mgr.QC_PLAN_QUANYU:
+        if not _ensure_fangliang_tab(page):
+            page.wait_for_timeout(1500)
+            _ensure_fangliang_tab(page)
     if not _wait_list_rows(page):
         # 2026-11-10 实测：创建成功弹窗挡住列表时行数是 0，
         # 直接当"没有计划"记成功就是误报来源之一。刷新后再判一次。
-        _reload_plan_list(page)
+        _reload_plan_list(page, plan_type)
     if not _wait_list_rows(page, timeout_sec=10):
         ledger.log(seq, "step2_pause_plan", True, "批量暂停：列表没有计划")
         print("    [千川] 暂停：列表里没有计划")
@@ -2689,7 +2794,7 @@ def pause_all(page, ledger, seq):
     if not sel:
         raise RuntimeError("全选后未出现批量操作栏")
     _click_pause(page)
-    _verify_paused(page)
+    _verify_paused(page, plan_type)
     ledger.log(seq, "step2_pause_plan", True,
                f"批量暂停：勾选 {n_run} 个投放中的计划（已复查确认暂停）")
     print(f"    [千川] 批量暂停完成（暂停前投放中 {n_run} 个，复查确认）")

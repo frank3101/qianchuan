@@ -260,18 +260,19 @@ def decide_publish_count(page, acc, ledger, cfg):
 def _pause_with_retry(pool, page, acc, ledger, seq):
     """批量暂停；建计划/补建中途浏览器可能被重启过，
     先拿活页面，失败再重启浏览器重试一次"""
+    plan_type = accounts_mgr.qc_plan_type(acc)
     try:
         page = pool.current_page(acc)
     except Exception:
         pass
     try:
-        step2.pause_all(page, ledger, seq)
+        step2.pause_all(page, ledger, seq, plan_type)
     except Exception as e:
         ledger.log(seq, "step2_pause_plan", False, str(e)[:200])
         print(f"    [暂停失败] {str(e)[:160]}，重启浏览器后重试…")
         try:
             page2 = pool.restart(acc)
-            step2.pause_all(page2, ledger, seq)
+            step2.pause_all(page2, ledger, seq, plan_type)
         except Exception as e2:
             ledger.log(seq, "step2_pause_plan", False, str(e2)[:200])
             print(f"    [暂停重试失败] {str(e2)[:160]}。"
@@ -282,10 +283,11 @@ def _make_pause_one(pool, acc, ledger, seq):
     """单条计划发布成功后立即暂停的回调（step2 每建完一条调一次）。
     页面挂死/加载失败时先重启浏览器再试一次，而不是干等后放弃；
     重启后仍失败才记日志——最后还有批量 pause_all 兜底。"""
+    plan_type = accounts_mgr.qc_plan_type(acc)
     def _pause_one():
         try:
             page = pool.current_page(acc)   # 中途重启过浏览器时拿新页面
-            step2.pause_running(page, ledger, seq)
+            step2.pause_running(page, ledger, seq, plan_type)
             return
         except Exception as e:
             msg = str(e)
@@ -302,7 +304,7 @@ def _make_pause_one(pool, acc, ledger, seq):
             print("    [千川] 重启浏览器后重新暂停…")
             try:
                 page2 = pool.restart(acc)
-                step2.pause_running(page2, ledger, seq)
+                step2.pause_running(page2, ledger, seq, plan_type)
                 ledger.log(seq, "step2_pause_plan", True,
                            "单条暂停：重启浏览器后成功")
                 print("    [千川] 重启后暂停成功")
