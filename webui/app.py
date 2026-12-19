@@ -1092,7 +1092,7 @@ def dymatrix_run(r: DymatrixReq):
     py = sys.executable
     valid = {"publish", "qc", "qc-fix", "pause", "hide", "fans", "rehearse",
              "init", "setcount", "status", "export", "gen-copy", "copies",
-             "gen-fx", "stats"}
+             "gen-fx", "stats", "night-health"}
     if r.cmd not in valid:
         raise HTTPException(400, f"未知命令: {r.cmd}")
     cmd = [py, "run.py", r.cmd]

@@ -10,6 +10,7 @@
 import argparse
 import json
 import os
+import random
 import re
 import sys
 import time
@@ -1401,6 +1402,73 @@ def run_step(step_name, seqs, cfg, pid=None, day=None):
         pool.stop()
 
 
+def run_night_health(seqs, cfg):
+    """每天 22:00：给「健康分不足」账号各发 1 条无购物车作品。
+
+    规则：
+      - 只处理账号管理里标记了健康分不足、且未封禁的账号；
+      - 从素材库随机选 1 个商品，用该账号模板现拼成片（tpl_fx.compose）；
+      - 标题/文案 = 当天日期（YYYY-MM-DD），不带话题；
+      - 不挂购物车、不建千川计划；日志记在独立的 step1_night_publish，
+        不占购物车日/周配额、不算每日发布条数、不进待补建千川清单；
+      - 同一账号当天已成功发过则跳过（避免容器重启后重复触发）。
+    """
+    want = {int(x) for x in seqs}
+    accs = load_accounts()
+    targets = [a for a in accs if int(a.get("seq", 0)) in want]
+    health = []
+    for a in targets:
+        if not accounts_mgr.health_low(a):
+            print(f"[skip] 账号{a.get('seq')} 不是健康分不足账号，跳过夜间发布")
+        elif accounts_mgr.banned(a):
+            print(f"[skip] 账号{a.get('seq')} 已标记封禁，跳过夜间发布")
+        else:
+            health.append(a)
+    if not health:
+        print("[夜间发布] 没有需要执行的健康分不足账号")
+        return
+    prods = scan_products()
+    if not prods:
+        print("[夜间发布] 素材库没有可用商品（商品目录需含 视频-x.mp4）")
+        return
+    ledger = Ledger(cfg)
+    ledger.sync_accounts(accs)
+    title = time.strftime("%Y-%m-%d")
+    pool = BrowserPool(cfg)
+    ok_n = 0
+    try:
+        for acc in health:
+            seq = acc["seq"]
+            print(f"=== 夜间发布 账号{seq} {acc.get('name', '')} ===")
+            try:
+                hit = ledger.query(
+                    "SELECT COUNT(*) FROM run_log WHERE seq=? AND "
+                    "step='step1_night_publish' AND ok=1 AND "
+                    "date(ts)=date('now','localtime')", (seq,))
+                if hit and hit[0]:
+                    print(f"    账号{seq} 今天已发过夜间作品，跳过（防重复）")
+                    continue
+                p = random.choice(prods)
+                print(f"    随机商品: {p['pid']}（模板拼接，标题={title}，"
+                      f"不挂购物车直接发布）")
+                run_cfg = json.loads(json.dumps(cfg))
+                run_cfg.setdefault("publish", {})["confirm"] = True
+                with pool.session(acc) as page:
+                    r = step1.publish_night(page, acc, ledger, run_cfg, p,
+                                            title=title)
+                print(f"    [完成] 账号{seq}: {r}")
+                ok_n += 1
+            except Exception as e:
+                try:
+                    ledger.log(seq, "step1_night_publish", False, str(e)[:300])
+                except Exception:
+                    pass
+                print(f"    [失败] 账号{seq}: {str(e)[:240]}")
+    finally:
+        pool.stop()
+    print(f"[夜间发布] 完成 {ok_n}/{len(health)} 个健康分不足账号")
+
+
 def main():
     # 后台运行/被界面捕获时输出也能实时刷出来
     try:
@@ -1412,7 +1480,8 @@ def main():
     ap.add_argument("cmd", choices=["init", "fans", "publish", "qc", "qc-fix",
                                     "hide", "pause", "rehearse", "setcount",
                                     "status", "export", "settings",
-                                    "gen-copy", "copies", "gen-fx", "stats"])
+                                    "gen-copy", "copies", "gen-fx", "stats",
+                                    "night-health"])
     ap.add_argument("--account", help="账号序号：单个或逗号分隔多个（如 1,3,5）")
     ap.add_argument("--all", action="store_true")
     ap.add_argument("--count", type=int, help="setcount 用：每日发布条数")
@@ -1566,6 +1635,11 @@ def main():
         one = [s for s in seqs if _obi(s)]
         print(f"[顺序] 批量账号 {batch} 先发，逐条账号 {one} 排最后")
         seqs = batch + one
+
+    if args.cmd == "night-health":
+        # 健康分不足账号每晚 22:00 无购物车自动发 1 条（始终真实发布）
+        run_night_health(seqs, CFG)
+        return
 
     if args.cmd == "rehearse":
         # 演练 = 永远不点发布按钮。不管命令行带没带 --real/--dry，

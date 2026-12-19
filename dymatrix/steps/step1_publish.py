@@ -322,14 +322,15 @@ def _add_declaration(page, decl, tries=3):
             page.wait_for_timeout(2000)
 
 
-def _publish_one(page, account, ledger, cfg, product, used_vids=None):
-    seq = account["seq"]
-    used_vids = used_vids if used_vids is not None else set()
-    _check_health_quota(account, ledger)
-    # ---------- 0. 特效视频：抖音要发就是这个文件，发布前先备好（轮换/模板） ----------
-    fx = prepare_fx(cfg, product, ledger, account=account)
-    print(f"    [特效视频] {os.path.basename(fx)}")
-    meta = product_meta.get(cfg, product["pid"])
+def _prepare_copy(cfg, product, meta, title_override=None):
+    """准备标题 + 话题种子。
+
+    title_override 用于夜间健康分作品：标题直接=当天日期，不带话题、
+    不读文案库也不调 AI。
+    """
+    if title_override:
+        print(f"    [文案/夜间日期] {title_override}（不挂购物车、不带话题）")
+        return title_override, [], 0, None, "夜间日期"
     title_src = meta["title"] or product["pid"]
     # 文案：优先取「文案库」里批量预生成的；没有库存才现场调 AI
     lib = copy_lib.peek(cfg, product["pid"])
@@ -360,90 +361,12 @@ def _publish_one(page, account, ledger, cfg, product, used_vids=None):
     engine = content.get("engine", "库")
     print(f"    [文案/{engine}] {desc}")
     print(f"    [话题种子] {' '.join(seeds[:need + 3])}")
+    return desc, seeds, need, lib, engine
 
-    # ---------- 1. 打开发布页 + 上传 ----------
-    page.goto(PUBLISH_URL, wait_until="domcontentloaded", timeout=60000)
-    # 上传框是 hidden 元素，只能等 attached，不能等 visible
-    page.wait_for_selector("input[type=file][accept*='video']",
-                           state="attached", timeout=45000)
-    page.set_input_files("input[type=file][accept*='video']",
-                         product["fx_video"], timeout=120000)
-    page.wait_for_selector("input[placeholder*='作品标题']",
-                           timeout=180000)
-    # 等视频转码推进（否则后续挂车/发布会因视频未就绪被阻）
-    page.wait_for_timeout(9000)
 
-    # ---------- 2. 标题 + 简介 + 话题 ----------
-    page.fill("input[placeholder*='作品标题']", desc, timeout=15000)
-    editor = page.locator(".editor-kit-container").first
-
-    def _caret_end():
-        """光标移到编辑器末尾"""
-        page.evaluate("""() => {
-          const ed = document.querySelector('.editor-kit-container');
-          ed.focus();
-          const r = document.createRange();
-          r.selectNodeContents(ed); r.collapse(false);
-          const s = window.getSelection(); s.removeAllRanges(); s.addRange(r);
-        }""")
-
-    def _chip_ok(tag):
-        return page.evaluate(
-            """(t) => [...document.querySelectorAll('div[data-mention]')]
-                 .some(e => e.textContent.includes(t))""", tag)
-
-    # 2.1 只填标题和话题，不写简介正文（千川 55 字预算）
-    #     先清空编辑器：中断过的上一次可能留下草稿（旧话题蓝条会占位，
-    #     导致本次话题插不进去、蓝条校验失败）
-    page.click(".editor-kit-container", timeout=15000)
-    page.wait_for_timeout(400)
-    for _ in range(3):
-        left = page.evaluate(
-            """() => {
-              const ed = document.querySelector('.editor-kit-container');
-              return ed ? ed.innerText.replace(/\\s+/g, '').length : 0;
-            }""")
-        if not left:
-            break
-        page.keyboard.press("Control+a")
-        page.wait_for_timeout(150)
-        page.keyboard.press("Delete")
-        page.wait_for_timeout(400)
-        print(f"    [清空草稿] 编辑器残留 {left} 字，已清")
-    _caret_end()
-    page.wait_for_timeout(300)
-
-    # 2.2 话题：逐个种子词输入 -> 读联想列表播放量 -> 选最热的一项
-    #     （必须真实键盘输入，页面才会弹联想；点击坐标点击联想行）
-    tags = pick_tags(page, seeds, need=need)
-    chips = page.evaluate(
-        """() => [...document.querySelectorAll('div[data-mention]')]
-             .map(e => e.textContent.trim())""")
-    ok = sum(1 for t in tags if t in chips)
-    print(f"    [话题] 选中 {len(tags)} 个，蓝条确认 {ok} 个: {' '.join(tags)}")
-    if ok < len(tags):
-        raise RuntimeError(f"话题蓝条缺失: 选中{tags} 页面{chips}")
-
-    # 2.3 复查总字数（标题 + 话题 ≤ qc_budget，千川 55 上限留余量）
-    #     联想里挑的「热词」可能比种子词长，靠这里兜底截标题
-    budget = int((cfg.get("content") or {}).get("qc_budget", 45))
-    total = len(desc) + sum(len(t) for t in tags)
-    if total > budget:
-        room = budget - sum(len(t) for t in tags)
-        if room >= 6:
-            short = desc[:room]
-            for p in ("，", "。", "？", "！", "；", "、"):
-                i = short.rfind(p)
-                if i >= room - 6:
-                    short = short[:i]
-                    break
-            short = short.rstrip("，。？！；、 　")
-            page.fill("input[placeholder*='作品标题']", short, timeout=10000)
-            print(f"    [长度] {total}字 超预算{budget}，标题改为「{short}」({len(short)}字)")
-            desc = short
-        else:
-            print(f"    [长度] {total}字 超预算{budget}，但话题已占满，保留原标题")
-
+def _attach_cart(page, account, ledger, cfg, product, meta):
+    """发布页挂购物车（含健康分拦截、发票拦截、自主声明前的全部校验）。"""
+    seq = account["seq"]
     # ---------- 3. 挂购物车 ----------
     cart = meta["cart"]
     # 3.1 「添加标签」下拉默认是「位置」，需先切到「购物车」才会出现链接输入框
@@ -577,6 +500,116 @@ def _publish_one(page, account, ledger, cfg, product, used_vids=None):
         print(f"    [健康分限额] 购物车已添加：今日 {used_today}/1 次，"
               f"本周 {used_week}/3 次")
 
+
+
+def _publish_one(page, account, ledger, cfg, product, used_vids=None,
+                 skip_cart=False, title_override=None,
+                 log_step="step1_publish", save_last=True):
+    seq = account["seq"]
+    used_vids = used_vids if used_vids is not None else set()
+    if not skip_cart:
+        _check_health_quota(account, ledger)
+    # ---------- 0. 特效视频：抖音要发就是这个文件，发布前先备好（轮换/模板） ----------
+    fx = prepare_fx(cfg, product, ledger, account=account)
+    print(f"    [特效视频] {os.path.basename(fx)}")
+    meta = product_meta.get(cfg, product["pid"])
+    desc, seeds, need, lib, engine = _prepare_copy(
+        cfg, product, meta, title_override)
+
+    # ---------- 1. 打开发布页 + 上传 ----------
+    page.goto(PUBLISH_URL, wait_until="domcontentloaded", timeout=60000)
+    # 上传框是 hidden 元素，只能等 attached，不能等 visible
+    page.wait_for_selector("input[type=file][accept*='video']",
+                           state="attached", timeout=45000)
+    page.set_input_files("input[type=file][accept*='video']",
+                         product["fx_video"], timeout=120000)
+    page.wait_for_selector("input[placeholder*='作品标题']",
+                           timeout=180000)
+    # 等视频转码推进（否则后续挂车/发布会因视频未就绪被阻）
+    page.wait_for_timeout(9000)
+
+    # ---------- 2. 标题 + 简介 + 话题 ----------
+    page.fill("input[placeholder*='作品标题']", desc, timeout=15000)
+    editor = page.locator(".editor-kit-container").first
+
+    def _caret_end():
+        """光标移到编辑器末尾"""
+        page.evaluate("""() => {
+          const ed = document.querySelector('.editor-kit-container');
+          ed.focus();
+          const r = document.createRange();
+          r.selectNodeContents(ed); r.collapse(false);
+          const s = window.getSelection(); s.removeAllRanges(); s.addRange(r);
+        }""")
+
+    def _chip_ok(tag):
+        return page.evaluate(
+            """(t) => [...document.querySelectorAll('div[data-mention]')]
+                 .some(e => e.textContent.includes(t))""", tag)
+
+    # 2.1 只填标题和话题，不写简介正文（千川 55 字预算）
+    #     先清空编辑器：中断过的上一次可能留下草稿（旧话题蓝条会占位，
+    #     导致本次话题插不进去、蓝条校验失败）
+    page.click(".editor-kit-container", timeout=15000)
+    page.wait_for_timeout(400)
+    for _ in range(3):
+        left = page.evaluate(
+            """() => {
+              const ed = document.querySelector('.editor-kit-container');
+              return ed ? ed.innerText.replace(/\\s+/g, '').length : 0;
+            }""")
+        if not left:
+            break
+        page.keyboard.press("Control+a")
+        page.wait_for_timeout(150)
+        page.keyboard.press("Delete")
+        page.wait_for_timeout(400)
+        print(f"    [清空草稿] 编辑器残留 {left} 字，已清")
+    _caret_end()
+    page.wait_for_timeout(300)
+
+    # 2.2 话题：逐个种子词输入 -> 读联想列表播放量 -> 选最热的一项
+    #     （必须真实键盘输入，页面才会弹联想；点击坐标点击联想行）
+    #     夜间日期作品不带话题，直接跳过
+    if seeds:
+        tags = pick_tags(page, seeds, need=need)
+        chips = page.evaluate(
+            """() => [...document.querySelectorAll('div[data-mention]')]
+                 .map(e => e.textContent.trim())""")
+        ok = sum(1 for t in tags if t in chips)
+        print(f"    [话题] 选中 {len(tags)} 个，蓝条确认 {ok} 个: {' '.join(tags)}")
+        if ok < len(tags):
+            raise RuntimeError(f"话题蓝条缺失: 选中{tags} 页面{chips}")
+    else:
+        tags = []
+        print("    [话题] 夜间日期作品不带话题，跳过")
+
+    # 2.3 复查总字数（标题 + 话题 ≤ qc_budget，千川 55 上限留余量）
+    #     联想里挑的「热词」可能比种子词长，靠这里兜底截标题
+    budget = int((cfg.get("content") or {}).get("qc_budget", 45))
+    total = len(desc) + sum(len(t) for t in tags)
+    if total > budget:
+        room = budget - sum(len(t) for t in tags)
+        if room >= 6:
+            short = desc[:room]
+            for p in ("，", "。", "？", "！", "；", "、"):
+                i = short.rfind(p)
+                if i >= room - 6:
+                    short = short[:i]
+                    break
+            short = short.rstrip("，。？！；、 　")
+            page.fill("input[placeholder*='作品标题']", short, timeout=10000)
+            print(f"    [长度] {total}字 超预算{budget}，标题改为「{short}」({len(short)}字)")
+            desc = short
+        else:
+            print(f"    [长度] {total}字 超预算{budget}，但话题已占满，保留原标题")
+
+    # ---------- 3. 挂购物车（夜间健康分作品跳过） ----------
+    if skip_cart:
+        print("    [挂车] 夜间健康分作品：不添加购物车，直接进入发布")
+    else:
+        _attach_cart(page, account, ledger, cfg, product, meta)
+
     # ---------- 3.4 自主声明（默认「内容由AI生成」，可配置）----------
     # config.publish.declaration = "" 可跳过
     decl = ((cfg.get("publish") or {}).get("declaration")
@@ -598,7 +631,7 @@ def _publish_one(page, account, ledger, cfg, product, used_vids=None):
             pass
         ledger.update(seq, status="待确认发布", current_step="step1就绪",
                       error="")
-        ledger.log(seq, "step1_publish", True,
+        ledger.log(seq, log_step, True,
                    f"[演练] {product['pid']} 上传+标题+话题+挂车+自主声明就绪，未点发布")
         print("    [演练模式] 内容已就绪但未点发布（config.publish.confirm=false）")
         return {"pid": product["pid"], "vid": "", "dry_run": True}
@@ -623,17 +656,33 @@ def _publish_one(page, account, ledger, cfg, product, used_vids=None):
                   published_video_ids=json.dumps(old + ([vid] if vid else [])),
                   status="已发布", current_step="step1完成", error="")
     # 存档：step2 千川标题要一字不差复用，step3 隐藏要按作品ID定位
-    _save_last(seq, product["pid"], desc, tags, vid)
+    if save_last:
+        _save_last(seq, product["pid"], desc, tags, vid)
     if lib:
         try:
             copy_lib.mark_used(cfg, lib["id"], seq, vid)
         except Exception as e:
             print(f"    [warn] 标记文案已用失败: {e}")
-    ledger.log(seq, "step1_publish", True,
+    ledger.log(seq, log_step, True,
                f"{product['pid']} 已发布 vid={vid} 标题={desc}|"
                f"话题={' '.join(tags)} 引擎={engine} "
                f"url {before_url} -> {page.url}")
     return {"pid": product["pid"], "vid": vid, "dry_run": False}
+
+
+def publish_night(page, account, ledger, cfg, product, title=None):
+    """夜间健康分不足账号专用：模板现拼 1 条，标题=当天日期，不挂购物车直接发布。
+
+    日志用独立的 step1_night_publish：
+      - 不计入健康分账号购物车日/周配额（不是 step1_publish）；
+      - 不进「待补建千川」清单（无购物车不建计划）；
+      - 不算每日发布条数，不影响白天正常发布。
+    """
+    title = title or datetime.date.today().strftime("%Y-%m-%d")
+    print(f"    [夜间发布] 模板拼接 + 标题「{title}」+ 不挂购物车 + 直接发布")
+    return _publish_one(page, account, ledger, cfg, product,
+                        skip_cart=True, title_override=title,
+                        log_step="step1_night_publish", save_last=False)
 
 
 def _save_last(seq, pid, desc, tags, vid):
