@@ -1488,8 +1488,24 @@ def run_step(step_name, seqs, cfg, pid=None, day=None):
         pool.stop()
 
 
+def _notify_night_result(account, ok):
+    """企业微信通知单个账号的夜间补发结果；推送失败不影响发布流程。"""
+    name = (account or {}).get("name") or f"{(account or {}).get('seq')}号"
+    msg = f"【{name}】补健康分作品{'已发布' if ok else '失败'}"
+    try:
+        webui_dir = os.path.join(os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__))), "webui")
+        if webui_dir not in sys.path:
+            sys.path.insert(0, webui_dir)
+        import wecom
+        r = wecom.send_text(msg)
+        print(f"    [企微] 夜间发布通知已推送: {msg} -> {r}")
+    except Exception as e:
+        print(f"    [企微] 夜间发布通知推送失败: {e}")
+
+
 def run_night_health(seqs, cfg):
-    """每天 22:00：给「健康分不足」账号各发 1 条无购物车作品。
+    """每天 22:00（或企微菜单「健康分」确认后立即）：给「健康分不足」账号各发 1 条无购物车作品。
 
     规则：
       - 只处理账号管理里标记了健康分不足、且未封禁的账号；
@@ -1544,12 +1560,14 @@ def run_night_health(seqs, cfg):
                                             title=title)
                 print(f"    [完成] 账号{seq}: {r}")
                 ok_n += 1
+                _notify_night_result(acc, True)
             except Exception as e:
                 try:
                     ledger.log(seq, "step1_night_publish", False, str(e)[:300])
                 except Exception:
                     pass
                 print(f"    [失败] 账号{seq}: {str(e)[:240]}")
+                _notify_night_result(acc, False)
     finally:
         pool.stop()
     print(f"[夜间发布] 完成 {ok_n}/{len(health)} 个健康分不足账号")

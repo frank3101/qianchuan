@@ -190,6 +190,7 @@ def create_menu():
             {"type": "click", "name": "一键发布", "key": "pub_one"},
             {"type": "click", "name": "爆品发布", "key": "pub_hot"},
             {"type": "click", "name": "今日统计", "key": "today_stats"}]},
+        {"type": "click", "name": "健康分", "key": "night_health"},
     ]}
     j = requests.post(f"{_api_base()}/cgi-bin/menu/create",
                       params={"access_token": _token(),
@@ -291,7 +292,7 @@ HELP = ("【免投流工坊 · 企业微信指令】\n"
         "发布 —— 列出账号，回复「发布 1,3」或「发布 all」执行一键发布\n"
         "爆款 <商品ID> —— 多个ID英文逗号分隔，全员多号分发\n"
         "统计 —— 今日各账号发布情况\n"
-        "也可直接点应用底部菜单（源素材获取 / 千川添素材）\n"
+        "也可直接点应用底部菜单（源素材获取 / 千川添素材 / 健康分）\n"
         "Y/确认 执行待确认操作；N/取消 放弃\n"
         "帮助 —— 显示本菜单")
 
@@ -399,6 +400,14 @@ def _on_click(user, key):
             return _fmt_today()
         except Exception as e:
             return f"今日统计获取失败: {str(e)[:150]}"
+    if key == "night_health":                # 主菜单3：健康分
+        _set_pending(user, "night_health", None)
+        return ("【健康分】即将立即执行一次健康分不足账号补发：\n"
+                "· 对账号管理中标记「健康分不足」且未封禁的账号\n"
+                "· 各从素材库随机选 1 个商品，用该账号模板现场拼接成片\n"
+                "· 标题=当天日期，不带话题，不挂购物车，保留「内容由AI生成」声明\n"
+                "· 同一账号当天已成功发过的会自动跳过\n"
+                "回复 Y 确认发布，N 取消。")
     return "未知菜单：" + key
 
 
@@ -426,6 +435,11 @@ def _dispatch(user, content):
             if act == "cart_proc":
                 r = _app.xuanpin_run(_app.XuanpinReq(mode="cart-process"))
                 return "✅ 处理选品车已启动：先同步/清理，再下载剩余商品素材。完成后我会通知你。"
+            if act == "night_health":
+                _app.dymatrix_run(_app.DymatrixReq(
+                    cmd="night-health", account="all"))
+                return ("✅ 健康分补发已启动：立即对「健康分不足」且未封禁的账号各发布 1 条。\n"
+                        "每个账号发布成功/失败都会通知到这里；当天已成功发过的账号自动跳过。")
         except Exception as e:
             return f"启动失败: {str(e)[:200]}"
         return "未知操作"
@@ -532,6 +546,8 @@ def start_monitor(app_mod):
                 if cfg.get("enabled") and cfg.get("notify"):
                     cur = {}
                     for name, t in dict(app_mod.TASKS).items():
+                        if name.startswith("dymatrix_night-health"):
+                            continue  # 已由 run_night_health 按账号逐条推送，避免重复通知
                         proc = t.get("proc")
                         if proc is not None:
                             cur[name] = (proc.poll(), t)
