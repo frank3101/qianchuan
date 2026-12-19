@@ -588,6 +588,86 @@ def _hidden_vids_since(ledger, seq, since_id):
     return out
 
 
+def _hidden_vids_ever(ledger, seq):
+    """账号历史上已确认隐藏成功的作品 ID。
+
+    只认「已设私密 / 可能已私密」日志；排除 set_public 改回公开的记录
+    （同样记 step3_hide_video 且 ok，但不是隐藏成功）。"""
+    out = set()
+    try:
+        with ledger.conn() as c:
+            rows = c.execute(
+                "SELECT detail FROM run_log WHERE seq=? AND "
+                "step='step3_hide_video' AND ok=1 ORDER BY id", (seq,))
+            for (detail,) in rows.fetchall():
+                detail = detail or ""
+                if ("改回公开" in detail or "已在作品tab" in detail
+                        or "无需改回" in detail):
+                    continue
+                if "已设私密" not in detail and "可能已私密" not in detail:
+                    continue
+                m = _AWEME_RE.search(detail)
+                if m:
+                    out.update(x for x in m.group(1).split(",") if x)
+    except Exception:
+        pass
+    return out
+
+
+def _night_vids_before_today(ledger, seq):
+    """该账号「今天之前」发布的夜间无购物车作品 ID（时间正序、未隐藏的）。
+
+    2026-12-19 用户规则：第二天跑正常发布流程时，自动把前一天发布的
+    健康分不足夜间作品设私密；手动「设私密」仍保持原样（含夜间作品）。
+    若之前某天漏了没隐藏，这里会一并补隐藏。"""
+    out = []
+    today = time.strftime("%Y-%m-%d")
+    hidden = _hidden_vids_ever(ledger, seq)
+    try:
+        with ledger.conn() as c:
+            rows = c.execute(
+                "SELECT detail, ts FROM run_log WHERE seq=? AND "
+                "step='step1_night_publish' AND ok=1 ORDER BY id ASC",
+                (seq,)).fetchall()
+    except Exception:
+        return out
+    for detail, ts in rows:
+        detail = detail or ""
+        if detail.startswith("[演练]"):
+            continue
+        day = str(ts or "")[:10]
+        if not day or day >= today:
+            continue
+        m = re.search(r"vid=(\d+)", detail)
+        if not m:
+            continue
+        vid = m.group(1)
+        if vid not in hidden and vid not in out:
+            out.append(vid)
+    return out
+
+
+def _hide_prev_night_vids(pool, page, acc, ledger, cfg, flow=None):
+    """第二天发布时：自动把昨天（及更早漏隐藏的）夜间无购物车作品设私密。"""
+    if flow is not None and not flow.get("auto_hide", True):
+        return
+    vids = _night_vids_before_today(ledger, acc["seq"])
+    if not vids:
+        return
+    print(f"    [夜间作品] 自动隐藏昨天(及更早)无购物车作品 {len(vids)} 条: "
+          f"{', '.join(vids)}")
+    try:
+        step3.run(page, acc, ledger, cfg, vids)
+    except Exception as e:
+        print(f"    [夜间作品隐藏失败] {str(e)[:140]}，重启浏览器后重试…")
+        try:
+            hp = pool.restart(acc)
+            step3.run(hp, acc, ledger, cfg, vids)
+        except Exception as e2:
+            print(f"    [夜间作品隐藏重试失败] {str(e2)[:140]}"
+                  "（下次发布继续尝试）")
+
+
 def _unhide_vids(pool, acc, ledger, vids, state=None):
     """补建千川前把要补建商品的作品改回公开（2026-11-24 用户规则：
     批量模式最终会把作品全部隐藏，千川建计划要求作品公开）。
@@ -754,6 +834,12 @@ def run_step(step_name, seqs, cfg, pid=None, day=None):
                     elif step_name == "publish":
                         # 重置健康分信号：上一个号检测到的不影响本号判断
                         step1.reset_health_low()
+                        # 2026-12-19 用户规则：第二天发布时，自动把前一天
+                        # 健康分不足账号夜间发的无购物车作品设私密
+                        _hide_prev_night_vids(
+                            pool, page, acc, ledger, cfg,
+                            {"auto_hide": bool(
+                                (cfg.get("flow") or {}).get("auto_hide", True))})
                         if pid:
                             # 指定商品发布（爆款分发，可逗号分隔多个）：
                             # 不走智能分配，但「已发布过的账号跳过」，
