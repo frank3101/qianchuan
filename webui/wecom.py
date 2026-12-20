@@ -402,8 +402,8 @@ def _on_click(user, key):
             return f"今日统计获取失败: {str(e)[:150]}"
     if key == "night_health":                # 主菜单3：健康分
         _set_pending(user, "night_health", None)
-        return ("【健康分】即将立即执行一次健康分不足账号补发：\n"
-                "· 对账号管理中标记「健康分不足」且未封禁的账号\n"
+        return ("【健康分】即将立即执行一次账号夜间补发：\n"
+                "· 对账号管理中开启「夜间补发」且未封禁的账号\n"
                 "· 各从素材库随机选 1 个商品，用该账号模板现场拼接成片\n"
                 "· 标题=当天日期，不带话题，不挂购物车，保留「内容由AI生成」声明\n"
                 "· 同一账号当天已成功发过的会自动跳过\n"
@@ -438,7 +438,7 @@ def _dispatch(user, content):
             if act == "night_health":
                 _app.dymatrix_run(_app.DymatrixReq(
                     cmd="night-health", account="all"))
-                return ("✅ 健康分补发已启动：立即对「健康分不足」且未封禁的账号各发布 1 条。\n"
+                return ("✅ 夜间补发已启动：立即对开启「夜间补发」且未封禁的账号各发布 1 条。\n"
                         "每个账号发布成功/失败都会通知到这里；当天已成功发过的账号自动跳过。")
         except Exception as e:
             return f"启动失败: {str(e)[:200]}"

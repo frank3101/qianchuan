@@ -96,6 +96,8 @@ def save_accounts(rows):
 FLAG_ONE_BY_ONE = "one_by_one"      # 逐条发布：发一条 → 建计划 → 立刻设私密 → 下一条
 FLAG_HEALTH_LOW = "health_low"      # 健康分不足：购物车每天 1 次、每周 3 次
 FLAG_BANNED = "banned"              # 封禁：发布/补建/演练一律跳过该号（不发布任何作品）
+FLAG_NIGHT_POST = "night_post"      # 夜间补发：每晚 22:00（或企微确认后）补发 1 条，账号级独立开关
+FLAG_AUTO_HIDE = "auto_hide"        # 发布后设私密：该号抖音作品发布后自动设私密，账号级开关
 
 # 千川计划类型（存在 accounts.json 的账号记录里，老账号缺省=全域投放）
 QC_PLAN_QUANYU = "quanyu"
@@ -154,6 +156,42 @@ def banned(acc):
     return bool((acc or {}).get(FLAG_BANNED))
 
 
+def night_post_enabled(acc):
+    """该账号是否开启「夜间补发」（每晚 22:00 自动补发 1 条无购物车作品）。
+    2026-12-20 起改为账号管理里的独立开关，不再只限健康分不足账号。"""
+    return bool((acc or {}).get(FLAG_NIGHT_POST))
+
+
+def auto_hide(acc, default=True):
+    """该账号是否开启「发布后设私密」（抖音作品发布并建计划后自动设私密）。
+    缺省回退全局默认（默认开启，兼容旧数据）。"""
+    a = acc or {}
+    if FLAG_AUTO_HIDE in a:
+        return bool(a.get(FLAG_AUTO_HIDE))
+    return bool(default)
+
+
+def ensure_account_flags():
+    """把新账号级开关一次性写入 accounts.json（兼容旧数据，幂等）：
+    - 旧版「健康分不足」账号原本每晚自动补发 → night_post=True；其余 False；
+    - 旧版全局默认发布后设私密 → auto_hide=True。
+    补过之后都以显式字段为准，健康分标记变化不会再偷偷开关夜间补发。"""
+    rows = load_accounts()
+    if not rows:
+        return False
+    changed = False
+    for a in rows:
+        if FLAG_NIGHT_POST not in a:
+            a[FLAG_NIGHT_POST] = health_low(a)
+            changed = True
+        if FLAG_AUTO_HIDE not in a:
+            a[FLAG_AUTO_HIDE] = True
+            changed = True
+    if changed:
+        save_accounts(rows)
+    return changed
+
+
 def set_flag(seq, key, value):
     """设置/清除某个账号的开关并落盘，返回是否成功。"""
     rows = load_accounts()
@@ -164,7 +202,10 @@ def set_flag(seq, key, value):
                 continue
         except (TypeError, ValueError):
             continue
-        if value:
+        if key in (FLAG_NIGHT_POST, FLAG_AUTO_HIDE):
+            # 新账号级开关必须显式存 True/False（缺字段会让旧数据回退逻辑误判）
+            a[key] = bool(value)
+        elif value:
             a[key] = value
         else:
             a.pop(key, None)
@@ -217,7 +258,10 @@ def build(root, count, prefix="抖音", launchers=True):
             name = f"{prefix}{seq}" if name.startswith("抖音") else name
         rec = {"seq": seq, "name": name, "user_data_dir": udd,
                "qc_plan_type": normalize_qc_plan_type(
-                   old_rec.get("qc_plan_type"))}
+                   old_rec.get("qc_plan_type")),
+               "night_post": bool(old_rec.get(
+                   FLAG_NIGHT_POST, health_low(old_rec))),
+               "auto_hide": bool(old_rec.get(FLAG_AUTO_HIDE, True))}
         # 保留账号级自定义设置（如 one_by_one 逐条发布模式），
         # 否则每次「生成/更新账号」都会把开关冲掉
         for k, v in old_rec.items():

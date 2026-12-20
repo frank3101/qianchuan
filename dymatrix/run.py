@@ -76,6 +76,12 @@ def scan_products():
     return assets.scan(CFG)
 
 
+def _acc_auto_hide(acc, flow=None):
+    """该账号是否开启「抖音作品发布后设私密」。
+    2026-12-20 起由账号管理里的账号级开关决定（默认开启，兼容旧数据）。"""
+    return accounts_mgr.auto_hide(acc, (flow or {}).get("auto_hide", True))
+
+
 MAX_PUBS_PER_PRODUCT = 3   # 每条作品最多被几个账号发布（发布账号数满了排最后）
 
 
@@ -336,6 +342,7 @@ def _one_by_one_run(page, acc, ledger, cfg, products, pool, flow, seq):
     published, qc_all, failed = [], [], []
     vid_by_pid, hidden_ok = {}, set()
     hide_state = {"page": None}
+    hide_on = _acc_auto_hide(acc, flow)
 
     def _cur_page():
         try:
@@ -379,7 +386,7 @@ def _one_by_one_run(page, acc, ledger, cfg, products, pool, flow, seq):
         页面死亡错误时，不要直接放弃等兜底，当场自救重试）；
         两次都失败仍留给最后兜底隐藏。"""
         vid = vid_by_pid.get(pid)
-        if not vid or not flow.get("auto_hide", True) or vid in hidden_ok:
+        if not vid or not hide_on or vid in hidden_ok:
             return
         vids = [vid]                    # 待设私密的（重试时只剩失败的）
         for attempt in (1, 2):
@@ -492,7 +499,7 @@ def _one_by_one_run(page, acc, ledger, cfg, products, pool, flow, seq):
                   f"（下面统一补一遍）")
             # 2026-11-24 用户规则：逐条模式本轮发布的作品全部要隐藏
             # （计划成不成都要藏，避免公开违规）——这里做最后兜底
-            if flow.get("auto_hide", True):
+            if hide_on:
                 print(f"    === 抖音：兜底隐藏 {len(left)} 条作品 ===")
                 for _p in left:
                     try:
@@ -838,8 +845,8 @@ def run_step(step_name, seqs, cfg, pid=None, day=None):
                         # 健康分不足账号夜间发的无购物车作品设私密
                         _hide_prev_night_vids(
                             pool, page, acc, ledger, cfg,
-                            {"auto_hide": bool(
-                                (cfg.get("flow") or {}).get("auto_hide", True))})
+                            {"auto_hide": _acc_auto_hide(
+                                acc, cfg.get("flow"))})
                         if pid:
                             # 指定商品发布（爆款分发，可逗号分隔多个）：
                             # 不走智能分配，但「已发布过的账号跳过」，
@@ -911,6 +918,7 @@ def run_step(step_name, seqs, cfg, pid=None, day=None):
                         flow.setdefault("auto_qc", True)
                         flow.setdefault("auto_pause", False)
                         flow.setdefault("auto_hide", True)
+                        hide_on = _acc_auto_hide(acc, flow)
                         # ---- 逐条发布模式（账号管理里按号开启）----
                         # 有些号发完作品没多久就被判违规扣健康分 → 改成一条一条走：
                         # 发作品 → 等千川可添加 → 建计划 → 传素材 → 标题/主页可见
@@ -959,6 +967,7 @@ def run_step(step_name, seqs, cfg, pid=None, day=None):
                                 sweep_jobs.append(
                                     {"acc": acc, "seq": seq,
                                      "qc_sweep": False,
+                                     "auto_hide": hide_on,
                                      "vids": {r["pid"]: r.get("vid")
                                               for r in pub_total if r.get("vid")},
                                      "already": _hidden_vids_since(ledger, seq,
@@ -1034,7 +1043,7 @@ def run_step(step_name, seqs, cfg, pid=None, day=None):
                             在独立标签页操作抖音主页，不干扰千川页面；
                             任何异常只记日志，绝不打断建计划。"""
                             vid = pub_vid.get(pid)
-                            if not vid or not flow["auto_hide"]:
+                            if not vid or not hide_on:
                                 return
                             try:
                                 hp = hide_state["page"]
@@ -1138,7 +1147,7 @@ def run_step(step_name, seqs, cfg, pid=None, day=None):
                                 print("    === 千川：批量暂停计划（兜底） ===")
                                 _pause_with_retry(pool, page, acc, ledger,
                                                   seq)
-                        if flow["auto_hide"]:
+                        if hide_on:
                             # 2026-11-24 用户规则：批量模式最终也把本次发布的
                             # 全部作品设私密（和逐条模式一致，避免公开违规）。
                             # 单条回调已隐藏过的不重复；之后补建会先把作品
@@ -1165,6 +1174,7 @@ def run_step(step_name, seqs, cfg, pid=None, day=None):
                         # 登记收尾清单：全部账号跑完后统一补建/隐藏/暂停
                         sweep_jobs.append(
                             {"acc": acc, "seq": seq,
+                             "auto_hide": hide_on,
                              "vids": {r["pid"]: r.get("vid") for r in published
                                       if r.get("vid")},
                              "already": _hidden_vids_since(ledger, seq, since)})
@@ -1217,6 +1227,7 @@ def run_step(step_name, seqs, cfg, pid=None, day=None):
                         # 计划已建好且已暂停，隐藏作品不影响投放，
                         # 但能避免作品继续在主页曝光
                         flow.setdefault("auto_hide", True)
+                        hide_on = _acc_auto_hide(acc, flow)
                         pub_vid = {r["pid"]: r.get("vid") for r in rows_qc
                                    if r.get("vid")}
                         missing_vid = [r["pid"] for r in rows_qc
@@ -1232,7 +1243,7 @@ def run_step(step_name, seqs, cfg, pid=None, day=None):
                             用独立标签页操作抖音主页，不干扰千川页面；
                             异常只记日志，绝不打断建计划。"""
                             vid = pub_vid.get(pid)
-                            if not vid or not flow.get("auto_hide", True):
+                            if not vid or not hide_on:
                                 return
                             try:
                                 hp = hide_state["page"]
@@ -1287,7 +1298,7 @@ def run_step(step_name, seqs, cfg, pid=None, day=None):
                             else:
                                 print("    === 千川：批量暂停计划 ===")
                                 _pause_with_retry(pool, page, acc, ledger, seq)
-                        if flow.get("auto_hide", True):
+                        if hide_on:
                             # 2026-11-24 用户规则：补建前把作品改回了公开，
                             # 结束时全部再设回私密（无论计划建成与否）
                             rest = [v for p, v in pub_vid.items()
@@ -1384,6 +1395,7 @@ def run_step(step_name, seqs, cfg, pid=None, day=None):
                 hidden_s = set()
                 ustate_s = {"page": None}
                 hstate_s = {"page": None}
+                hide_s = _acc_auto_hide(acc_j, flow_s)
 
                 def _unhide_one_s(pid, _vm=vid_map):
                     vid = _vm.get(pid)
@@ -1394,7 +1406,7 @@ def run_step(step_name, seqs, cfg, pid=None, day=None):
                 def _hide_one_s(pid, _vm=vid_map):
                     """建完一条计划立刻把该作品设回私密（同逐条补建）"""
                     vid = _vm.get(pid)
-                    if not vid or not flow_s.get("auto_hide", True):
+                    if not vid or not hide_s:
                         return
                     try:
                         hp = hstate_s["page"]
@@ -1440,31 +1452,33 @@ def run_step(step_name, seqs, cfg, pid=None, day=None):
                 job["already"] = (job.get("already") or set()) | hidden_s
                 job["extra_vids"] = [r["vid"] for r in rows if r.get("vid")]
 
-            if flow_s["auto_hide"]:
-                print("\n=== 收尾阶段 2/3：统一隐藏本次发布的全部特效视频 ===")
-                for job in sweep_jobs:
-                    acc_j, seq_j = job["acc"], job["seq"]
-                    already = job.get("already") or set()
-                    targets = [v for v in dict.fromkeys(
-                        list(job["vids"].values())
-                        + list(job.get("extra_vids") or [])) if v]
-                    targets = [v for v in targets if v not in already]
-                    if not targets:
-                        print(f"    账号{seq_j}: 本次发布的作品都已隐藏，跳过")
-                        continue
-                    print(f"    账号{seq_j}: 隐藏 {len(targets)} 条"
-                          f"（仅自己可见）")
+            print("\n=== 收尾阶段 2/3：统一隐藏本次发布的全部特效视频（按账号「发布后设私密」） ===")
+            for job in sweep_jobs:
+                acc_j, seq_j = job["acc"], job["seq"]
+                if not _acc_auto_hide(acc_j, flow_s):
+                    print(f"    账号{seq_j}: 未开启「发布后设私密」，跳过隐藏")
+                    continue
+                already = job.get("already") or set()
+                targets = [v for v in dict.fromkeys(
+                    list(job["vids"].values())
+                    + list(job.get("extra_vids") or [])) if v]
+                targets = [v for v in targets if v not in already]
+                if not targets:
+                    print(f"    账号{seq_j}: 本次发布的作品都已隐藏，跳过")
+                    continue
+                print(f"    账号{seq_j}: 隐藏 {len(targets)} 条"
+                      f"（仅自己可见）")
+                try:
+                    with pool.session(acc_j) as page_h:
+                        step3.run(page_h, acc_j, ledger, cfg, targets)
+                except Exception as e:
+                    print(f"    [隐藏失败] {str(e)[:140]}，"
+                          f"重启浏览器后重试…")
                     try:
-                        with pool.session(acc_j) as page_h:
-                            step3.run(page_h, acc_j, ledger, cfg, targets)
-                    except Exception as e:
-                        print(f"    [隐藏失败] {str(e)[:140]}，"
-                              f"重启浏览器后重试…")
-                        try:
-                            with pool.session(acc_j) as page_h2:
-                                step3.run(page_h2, acc_j, ledger, cfg, targets)
-                        except Exception as e2:
-                            print(f"    [隐藏重试失败] {str(e2)[:140]}")
+                        with pool.session(acc_j) as page_h2:
+                            step3.run(page_h2, acc_j, ledger, cfg, targets)
+                    except Exception as e2:
+                        print(f"    [隐藏重试失败] {str(e2)[:140]}")
             if flow_s["auto_pause"]:
                 # 最终兜底：中途单条暂停失败/漏暂停的计划在这里全部补暂停，
                 # 确保所有账号今天建的计划没有一条还在裸跑扣费。
@@ -1505,29 +1519,33 @@ def _notify_night_result(account, ok):
 
 
 def run_night_health(seqs, cfg):
-    """每天 22:00（或企微菜单「健康分」确认后立即）：给「健康分不足」账号各发 1 条无购物车作品。
+    """每天 22:00（或企微菜单「健康分」确认后立即）：给已开启「夜间补发」的账号各发 1 条无购物车作品。
 
     规则：
-      - 只处理账号管理里标记了健康分不足、且未封禁的账号；
+      - 只处理账号管理里开启了「夜间补发」、且未封禁的账号（不再限健康分不足）；
       - 从素材库随机选 1 个商品，用该账号模板现拼成片（tpl_fx.compose）；
       - 标题/文案 = 当天日期（YYYY-MM-DD），不带话题；
       - 不挂购物车、不建千川计划；日志记在独立的 step1_night_publish，
         不占购物车日/周配额、不算每日发布条数、不进待补建千川清单；
       - 同一账号当天已成功发过则跳过（避免容器重启后重复触发）。
     """
+    try:
+        accounts_mgr.ensure_account_flags()   # 旧数据一次性补齐账号级开关
+    except Exception:
+        pass
     want = {int(x) for x in seqs}
     accs = load_accounts()
     targets = [a for a in accs if int(a.get("seq", 0)) in want]
     health = []
     for a in targets:
-        if not accounts_mgr.health_low(a):
-            print(f"[skip] 账号{a.get('seq')} 不是健康分不足账号，跳过夜间发布")
+        if not accounts_mgr.night_post_enabled(a):
+            print(f"[skip] 账号{a.get('seq')} 未开启「夜间补发」，跳过")
         elif accounts_mgr.banned(a):
             print(f"[skip] 账号{a.get('seq')} 已标记封禁，跳过夜间发布")
         else:
             health.append(a)
     if not health:
-        print("[夜间发布] 没有需要执行的健康分不足账号")
+        print("[夜间发布] 没有已开启「夜间补发」的账号")
         return
     prods = scan_products()
     if not prods:
@@ -1570,7 +1588,7 @@ def run_night_health(seqs, cfg):
                 _notify_night_result(acc, False)
     finally:
         pool.stop()
-    print(f"[夜间发布] 完成 {ok_n}/{len(health)} 个健康分不足账号")
+    print(f"[夜间发布] 完成 {ok_n}/{len(health)} 个夜间补发账号")
 
 
 def main():

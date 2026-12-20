@@ -1337,6 +1337,10 @@ def _get_acc(seq):
 @app.get("/api/dymatrix/accounts")
 def dm_accounts_list():
     m = _dm_acc_mgr()
+    try:
+        m.ensure_account_flags()      # 旧数据一次性补齐账号级开关（幂等）
+    except Exception:
+        pass
     rows = m.load_accounts()
     # 粉丝数来自台账 accounts 表（每天 00:00 采集发布上限时同步更新）
     fans_map = {}
@@ -1373,6 +1377,8 @@ def dm_accounts_list():
                     "realname": a.get("realname", ""),
                     "one_by_one": bool(a.get("one_by_one")),
                     "health_low": bool(a.get("health_low")),
+                    "night_post": bool(m.night_post_enabled(a)),
+                    "auto_hide": bool(m.auto_hide(a)),
                     "cart_today": cart_today,
                     "cart_week": cart_week,
                     "banned": bool(a.get("banned")),
@@ -1403,7 +1409,8 @@ def dm_account_add(remark: str = ""):
     os.makedirs(udd, exist_ok=True)
     rows.append({"seq": seq, "name": f"抖音{seq}",
                  "user_data_dir": udd, "remark": remark or "",
-                 "qc_plan_type": m.QC_PLAN_QUANYU})
+                 "qc_plan_type": m.QC_PLAN_QUANYU,
+                 "night_post": False, "auto_hide": True})
     m.save_accounts(rows)
     try:  # 同步台账
         import app_settings
@@ -1473,11 +1480,14 @@ def dm_login_daily():
 @app.api_route("/api/dymatrix/account/setflag", methods=["GET", "POST"])
 def dm_account_setflag(seq: int, key: str = "one_by_one", value: int = 0):
     """设置账号级开关：
-    - one_by_one 逐条发布：发一条→建计划→立刻设私密→下一条
+    - one_by_one 逐条发布：发一条→建计划→下一条
     - health_low 健康分不足：购物车每天 1 次、每周 3 次
     - banned 封禁：一键发布/补建/演练一律跳过该号，不发布任何作品
+    - night_post 夜间补发：每晚 22:00（或企微菜单确认后）补发 1 条无购物车作品
+    - auto_hide 发布后设私密：该号抖音作品发布后自动设私密
     """
-    if key not in ("one_by_one", "health_low", "banned"):
+    if key not in ("one_by_one", "health_low", "banned",
+                   "night_post", "auto_hide"):
         raise HTTPException(400, f"未知开关: {key}")
     m, acc = _get_acc(seq)
     acc[key] = bool(value)

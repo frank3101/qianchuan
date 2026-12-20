@@ -643,7 +643,7 @@
       <div class="tbl-wrap tbl-scroll" id="dm-acc-scroll">
         <table class="pool"><thead><tr>
           <th style="width:90px">账号名称</th><th>备注</th><th style="width:96px">实名人</th><th style="width:76px">粉丝数</th><th style="width:90px">浏览器</th>
-          <th style="width:120px">千川计划类型</th><th style="width:110px">逐条发布</th><th style="width:110px">健康分</th><th style="width:76px">封禁</th>
+          <th style="width:120px">千川计划类型</th><th style="width:110px">逐条发布</th><th style="width:86px">夜间补发</th><th style="width:104px">发布后设私密</th><th style="width:110px">健康分</th><th style="width:76px">封禁</th>
           <th style="width:80px">抖音</th><th style="width:80px">千川</th></tr></thead>
           <tbody id="dm-tbody"></tbody></table>
         <div class="tbl-empty" id="dm-empty" style="padding:26px 0">（还没有账号，点「＋ 新增账号」创建第一个）</div>
@@ -845,7 +845,7 @@
       <div style="background:#f6f7f9;border:1px solid var(--line);border-radius:8px;padding:10px 14px;font-size:13.5px;line-height:2">
         <b>状态</b>＝查所有账号抖音/千川登录态　<b>获取素材 20</b>＝确认后一键选品+下载+特效+文案<br>
         <b>发布</b>＝列出账号，回复「发布 1,3」或「发布 all」再确认　<b>爆款 商品ID</b>＝全员多号分发<br>
-        <b>健康分</b>（菜单）＝健康分不足且未封禁账号立即各补发 1 条（回复 Y 确认）<br>
+        <b>健康分</b>（菜单）＝账号管理开启「夜间补发」且未封禁的账号立即各补发 1 条（回复 Y 确认）<br>
         <b>Y / N</b>＝确认 / 取消上一步　<b>帮助</b>＝查看指令菜单
       </div>
     </div>
@@ -1755,9 +1755,31 @@ async function dmSetPlanType(seq, value){
 
 async function dmSetFlag(seq, on){
   try{
-    if(on && !confirm('开启账号'+seq+' 的「逐条发布」模式？\n效果：发一条 → 千川建计划 → 立刻设私密 → 再发下一条，\n防作品长时间公开被判违规扣健康分。')) return;
+    if(on && !confirm('开启账号'+seq+' 的「逐条发布」模式？\n效果：发一条 → 千川建计划 → 下一条；\n若开启了「发布后设私密」，每条建完计划后会自动设私密。')) return;
     await api('/api/dymatrix/account/setflag?seq='+seq+'&value='+(on?1:0));
     toast('账号'+seq+(on?' 已开启':' 已关闭')+'逐条发布');
+    loadDmAccounts();
+  }catch(e){ toast('设置失败: '+e.message); }
+}
+async function dmSetNightPost(seq, on){
+  const msg = on
+    ? `开启账号${seq} 的「夜间补发」？\n每天22:00（或企微菜单「健康分」确认后立即）用账号模板随机补发1条作品：标题=当天日期、不带话题、不挂购物车。\n不再限健康分不足账号，开启的账号都会补发。`
+    : `关闭账号${seq} 的「夜间补发」？\n关闭后每晚22:00不再自动补发作品。`;
+  if(!confirm(msg)) return;
+  try{
+    await api('/api/dymatrix/account/setflag?seq='+seq+'&key=night_post&value='+(on?1:0));
+    toast('账号'+seq+(on?' 已开启':' 已关闭')+'夜间补发');
+    loadDmAccounts();
+  }catch(e){ toast('设置失败: '+e.message); }
+}
+async function dmSetAutoHide(seq, on){
+  const msg = on
+    ? `开启账号${seq} 的「发布后设私密」？\n该号抖音作品发布后（千川建计划后）自动设私密/仅自己可见。`
+    : `关闭账号${seq} 的「发布后设私密」？\n关闭后该号抖音作品发布后保持公开，不再自动设私密。`;
+  if(!confirm(msg)) return;
+  try{
+    await api('/api/dymatrix/account/setflag?seq='+seq+'&key=auto_hide&value='+(on?1:0));
+    toast('账号'+seq+(on?' 已开启':' 已关闭')+'发布后设私密');
     loadDmAccounts();
   }catch(e){ toast('设置失败: '+e.message); }
 }
@@ -1802,8 +1824,14 @@ async function loadDmAccounts(){
       const dyCell = a.douyin_logged ? '<span class="badge f">已登录</span>' : '<span class="badge w">未登录</span>';
       const qcCell = a.qianchuan_logged ? '<span class="badge f">已登录</span>' : '<span class="badge w">未登录</span>';
       const obi = a.one_by_one
-        ? `<span class="badge f" style="cursor:pointer" title="逐条发布：发一条→建计划→立刻设私密→下一条。点击关闭" onclick="event.stopPropagation();dmSetFlag(${a.seq},false)">逐条 ON</span>`
-        : `<span class="badge w" style="cursor:pointer" title="开启后：发一条→建计划→立刻设私密→下一条，防作品被判违规扣健康分。点击开启" onclick="event.stopPropagation();dmSetFlag(${a.seq},true)">批量</span>`;
+        ? `<span class="badge f" style="cursor:pointer" title="逐条发布：发一条→建计划→下一条（发布后设私密开启时每条建完自动设私密）。点击关闭" onclick="event.stopPropagation();dmSetFlag(${a.seq},false)">逐条 ON</span>`
+        : `<span class="badge w" style="cursor:pointer" title="开启后：发一条→建计划→下一条（发布后设私密开启时每条建完自动设私密）。点击开启" onclick="event.stopPropagation();dmSetFlag(${a.seq},true)">批量</span>`;
+      const np = a.night_post
+        ? `<span class="badge f" style="cursor:pointer" title="夜间补发已开启：每天22:00（或企微菜单确认后）自动补发1条无购物车作品。点击关闭" onclick="event.stopPropagation();dmSetNightPost(${a.seq},false)">补发 ON</span>`
+        : `<span class="badge w" style="cursor:pointer" title="夜间补发未开启：点击开启后每晚22:00自动补发1条无购物车作品" onclick="event.stopPropagation();dmSetNightPost(${a.seq},true)">补发 OFF</span>`;
+      const ah = a.auto_hide
+        ? `<span class="badge f" style="cursor:pointer" title="发布后设私密已开启：该号抖音作品发布后自动设私密/仅自己可见。点击关闭" onclick="event.stopPropagation();dmSetAutoHide(${a.seq},false)">设私密 ON</span>`
+        : `<span class="badge w" style="cursor:pointer" title="发布后设私密已关闭：该号作品发布后保持公开。点击开启" onclick="event.stopPropagation();dmSetAutoHide(${a.seq},true)">不设私密</span>`;
       const hl = a.health_low
         ? `<span class="badge" style="cursor:pointer;background:#fde8e8;color:#c62828;font-weight:700" title="健康分不足（低）：购物车今日 ${a.cart_today||0}/1 次、本周 ${a.cart_week||0}/3 次；用完自动停止发布。点击恢复正常" onclick="event.stopPropagation();dmSetHealth(${a.seq},false)">低</span>`
         : `<span class="badge w" style="cursor:pointer" title="点击标记为「健康分不足」：购物车每天限 1 次、每周限 3 次" onclick="event.stopPropagation();dmSetHealth(${a.seq},true)">正常</span>`;
@@ -1826,6 +1854,8 @@ async function loadDmAccounts(){
           <option value="chengfang" ${a.qc_plan_type==='chengfang'?'selected':''}>乘方</option>
         </select></td>
         <td>${obi}</td>
+        <td>${np}</td>
+        <td>${ah}</td>
         <td>${hl}</td>
         <td>${bn}</td>
         <td>${dyCell}</td>
