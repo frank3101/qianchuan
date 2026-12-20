@@ -22,7 +22,9 @@
 import datetime
 import json
 import os
+import re
 import shutil
+import sqlite3
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -137,6 +139,120 @@ def _remove_invoice_blocked_product(cfg, product):
 
 class InvoiceBlockedError(RuntimeError):
     """商品因发票资质被拦截（已移入回收站），跳过、继续下一个"""
+
+
+# 商品推广状态关闭拦截：挂车点「添加链接」后弹窗
+# 「未搜索到对应商品 / 该商品的推广状态已关闭，请商家开启该商品的推广状态或选择其他商品推广」。
+# 这类商品所有账号都挂不上车，留着只会每个号都白等 20s 再失败。
+# 命中即整件商品从商品池清除（可恢复 / 有备份）：
+#   ① 素材 <pid> 整个文件夹移入 <素材根同级>/素材清理回收/<ts>-推广关闭/
+#   ② 选品表 Excel 删对应行（首次删除前备份 .bak-删除商品）
+#   ③ 台账 products 表删该商品记录（run_log 发布历史保留）
+_CART_CLOSED_MARKERS = (
+    "推广状态已关闭",
+    "请商家开启该商品的推广状态",
+)
+_CART_CLOSED_PAIR = ("未搜索到对应商品", "选择其他商品推广")
+_SHEET_ID_RE = re.compile(r"[?&]id=(\d{15,25})")
+
+
+def _cart_closed_blocked(body):
+    """页面正文是否出现「未搜索到对应商品/商品推广状态已关闭」弹窗"""
+    body = body or ""
+    if any(m in body for m in _CART_CLOSED_MARKERS):
+        return True
+    return all(m in body for m in _CART_CLOSED_PAIR)
+
+
+def _sheet_delete_pid(sheet, pid):
+    """选品表 Excel 删链接列命中该商品ID的行（首次删除前备份 .bak-删除商品）。"""
+    if not sheet or not os.path.exists(sheet):
+        return 0
+    from openpyxl import load_workbook
+    bak = sheet + ".bak-删除商品"
+    if not os.path.exists(bak):
+        shutil.copy2(sheet, bak)
+    wb = load_workbook(sheet)
+    removed = 0
+    try:
+        for ws in wb.worksheets:
+            head = [c.value for c in ws[1]] if ws.max_row >= 1 else []
+            lcol = None
+            for i, c in enumerate(head):
+                s2 = str(c or "").strip()
+                if lcol is None and ("链接" in s2 or "url" in s2.lower()):
+                    lcol = i
+            if lcol is None:
+                lcol = next((i for i, c in enumerate(head)
+                             if c and str(c).startswith("http")), None)
+            if lcol is None:
+                continue
+            drop = []
+            for row in ws.iter_rows(min_row=2):
+                link = str(row[lcol].value or "") if len(row) > lcol else ""
+                m = _SHEET_ID_RE.search(link)
+                if m and m.group(1) == str(pid):
+                    drop.append(row[0].row)
+            for ridx in reversed(drop):
+                ws.delete_rows(ridx)
+            removed += len(drop)
+            break     # 只处理第一个能识别表头的工作表（与商品池手动删除一致）
+        wb.save(sheet)
+    finally:
+        try:
+            wb.close()
+        except Exception:
+            pass
+    return removed
+
+
+def _remove_closed_product(cfg, product):
+    """商品推广关闭：整件商品从商品池清除（可恢复 / 有备份）。
+
+    返回 (回收站目录, 选品表删除行数, 台账 products 删除条数)。
+    任何一步失败只打印日志，不影响抛出业务异常跳过该商品。
+    """
+    pid = str(product.get("pid") or "")
+    trash = ""
+    if pid.isdigit():
+        prod_dir = _prod_dir(cfg, product)
+        root = cfg.get("assets_root") or os.path.dirname(prod_dir.rstrip("/"))
+        if os.path.isdir(prod_dir):
+            try:
+                ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+                trash_root = os.path.join(
+                    os.path.dirname(root.rstrip("/")) or "/data",
+                    "素材清理回收", f"{ts}-推广关闭")
+                os.makedirs(trash_root, exist_ok=True)
+                shutil.move(prod_dir, os.path.join(trash_root, pid))
+                trash = trash_root
+            except Exception as e:
+                print(f"    [推广关闭] 商品文件夹移入回收站失败: {e}")
+    excel_n = 0
+    try:
+        sheet = cfg.get("selection_sheet") or ""
+        if pid.isdigit() and sheet:
+            excel_n = _sheet_delete_pid(sheet, pid)
+    except Exception as e:
+        print(f"    [推广关闭] 选品表删行失败（Excel 可能被占用）: {e}")
+    ledger_n = 0
+    try:
+        dbf = cfg.get("db_file") or ""
+        if pid.isdigit() and dbf and os.path.exists(dbf):
+            con = sqlite3.connect(dbf)
+            try:
+                cur = con.execute("DELETE FROM products WHERE pid=?", (pid,))
+                ledger_n = max(0, cur.rowcount or 0)
+                con.commit()
+            finally:
+                con.close()
+    except Exception as e:
+        print(f"    [推广关闭] 台账商品记录删除失败: {e}")
+    return trash, excel_n, ledger_n
+
+
+class CartClosedError(RuntimeError):
+    """商品推广状态已关闭（所有号都挂不上车，整件商品已清除），跳过继续下一个"""
 
 
 # 健康分不足拦截：抖音提示「账号健康分不足，无法使用此标签」——购物车标签
@@ -364,8 +480,52 @@ def _prepare_copy(cfg, product, meta, title_override=None):
     return desc, seeds, need, lib, engine
 
 
+def _handle_cart_blocked(page, account, ledger, cfg, product, body=None):
+    """挂车「添加链接」后检测页面拦截：健康分不足 / 发票资质 / 商品推广关闭。
+    命中即抛对应业务异常；未命中正常返回。"""
+    if body is None:
+        try:
+            body = page.inner_text("body")
+        except Exception:
+            return
+    _check_health_low(page, account, body)
+    if _invoice_blocked(body):
+        pid_s = str(product.get("pid") or "")
+        trash = _remove_invoice_blocked_product(cfg, product)
+        msg = (f"商品需开票资质（有开具发票能力的作者才带货），"
+               f"其他号也无法挂车，已移入回收站"
+               f"（{os.path.basename(trash) if trash else '移除失败'}）"
+               f"；选品表保留")
+        print(f"    [发票拦截] {pid_s}: {msg}")
+        raise InvoiceBlockedError(msg)
+    if _cart_closed_blocked(body):
+        pid_s = str(product.get("pid") or "")
+        # 尽量点掉「未搜索到对应商品」弹窗的「确定」（失败不影响清理）
+        try:
+            page.evaluate("""() => {
+              const b = [...document.querySelectorAll('button')]
+                .filter(x => (x.textContent || '').trim() === '确定'
+                           && x.offsetParent !== null);
+              if (b.length) b[b.length - 1].click();
+            }""")
+        except Exception:
+            pass
+        trash, excel_n, ledger_n = _remove_closed_product(cfg, product)
+        parts = [f"素材文件夹已移入回收站({os.path.basename(trash)})"
+                 if trash else
+                 "素材文件夹未移动（原目录已不存在或移动失败）"]
+        if excel_n:
+            parts.append(f"选品表删 {excel_n} 行")
+        if ledger_n:
+            parts.append(f"台账删 {ledger_n} 条商品记录")
+        msg = ("商品推广状态已关闭（未搜索到对应商品），所有账号都无法挂车，"
+               "已清除该商品：" + "，".join(parts))
+        print(f"    [推广关闭] {pid_s}: {msg}")
+        raise CartClosedError(msg)
+
+
 def _attach_cart(page, account, ledger, cfg, product, meta):
-    """发布页挂购物车（含健康分拦截、发票拦截、自主声明前的全部校验）。"""
+    """发布页挂购物车（含健康分拦截、发票拦截、推广关闭清商品、自主声明前的全部校验）。"""
     seq = account["seq"]
     # ---------- 3. 挂购物车 ----------
     cart = meta["cart"]
@@ -444,24 +604,15 @@ def _attach_cart(page, account, ledger, cfg, product, meta):
     page.locator("span[class*='cart-mybtn']").first.click(timeout=S_TIMEOUT)
     page.wait_for_timeout(3000)
 
-    # 3.2.1 发票资质拦截检测：商家设「有开票能力的作者才带货」时，添加链接后
-    #       顶部出红框提示、商品根本加不进购物车，后续 3.3 等短标题弹窗会白等
-    #       20s 超时。这类商品其他号也带不了——命中即移入回收站(选品表保留)，
-    #       抛专属异常让 run() 跳过它、继续下一个，避免反复卡住/报错。
+    # 3.2.1 拦截检测：添加链接后可能出现
+    #   ① 健康分不足（账号级）：企微通知 + 抛 HealthLowError 停止该号发布
+    #   ② 发票资质拦截：商品加不进购物车 → 移入回收站(选品表保留)
+    #   ③ 商品推广状态已关闭/未搜索到对应商品：所有号都挂不了车
+    #      → 整件商品清除（素材文件夹移回收站 + 选品表删行 + 台账删记录）
+    # 这些情况短标题弹窗都不会出现，必须在这里拦住，否则 3.3 白等 20s 超时。
     try:
-        _body = page.inner_text("body")
-        # 3.2.0 健康分拦截（账号级）：企微通知 + 抛 HealthLowError 停止该号发布
-        _check_health_low(page, account, _body)
-        if _invoice_blocked(_body):
-            pid_s = str(product.get("pid") or "")
-            trash = _remove_invoice_blocked_product(cfg, product)
-            msg = (f"商品需开票资质（有开具发票能力的作者才带货），"
-                   f"其他号也无法挂车，已移入回收站"
-                   f"（{os.path.basename(trash) if trash else '移除失败'}）"
-                   f"；选品表保留")
-            print(f"    [发票拦截] {pid_s}: {msg}")
-            raise InvoiceBlockedError(msg)
-    except (InvoiceBlockedError, HealthLowError):
+        _handle_cart_blocked(page, account, ledger, cfg, product)
+    except (InvoiceBlockedError, CartClosedError, HealthLowError):
         raise
     except Exception:
         pass    # 检测本身失败不应打断正常发布
@@ -469,19 +620,35 @@ def _attach_cart(page, account, ledger, cfg, product, meta):
     # 3.3 「编辑商品」弹窗：商品短标题为必填（最多10字），填完才能点「完成编辑」
     fixed_short = ((cfg.get("cart") or {}).get("short_title") or "").strip()
     short_title = fixed_short or title_gen_short(meta["title"])
-    page.wait_for_selector("input[placeholder*='商品短标题']", timeout=S_TIMEOUT)
-    page.fill("input[placeholder*='商品短标题']", short_title, timeout=S_TIMEOUT)
-    page.wait_for_timeout(800)
-    confirm = page.locator("button[class*='modal-btn'][class*='primary']").first
-    confirm.wait_for(state="visible", timeout=S_TIMEOUT)
-    confirm.click(timeout=S_TIMEOUT)
-    page.wait_for_timeout(2500)
+    try:
+        page.wait_for_selector("input[placeholder*='商品短标题']", timeout=S_TIMEOUT)
+        page.fill("input[placeholder*='商品短标题']", short_title, timeout=S_TIMEOUT)
+        page.wait_for_timeout(800)
+        confirm = page.locator("button[class*='modal-btn'][class*='primary']").first
+        confirm.wait_for(state="visible", timeout=S_TIMEOUT)
+        confirm.click(timeout=S_TIMEOUT)
+        page.wait_for_timeout(2500)
+    except Exception:
+        # 兜底：拦截弹窗晚于 3.2.1 那次检测才出现时，超时报错前再判一次，
+        # 命中同样按对应拦截处理（清商品 / 移回收站 / 停发该号），不白等 20s。
+        try:
+            _handle_cart_blocked(page, account, ledger, cfg, product)
+        except (InvoiceBlockedError, CartClosedError, HealthLowError):
+            raise
+        except Exception:
+            pass
+        raise
 
     body = page.inner_text("body")
     if "已添加商品" not in body and "已选商品" not in body:
         # 兜底检测：健康分不足时购物车标签被禁、商品挂不上去（debug 截图
         # 场景）。命中则企微通知 + 停止该号发布，不报普通挂车失败。
-        _check_health_low(page, account, body)
+        try:
+            _handle_cart_blocked(page, account, ledger, cfg, product, body)
+        except (InvoiceBlockedError, CartClosedError, HealthLowError):
+            raise
+        except Exception:
+            pass
         try:
             shot = os.path.join(os.path.dirname(os.path.dirname(
                 os.path.abspath(__file__))), "debug_cart_fail.png")
