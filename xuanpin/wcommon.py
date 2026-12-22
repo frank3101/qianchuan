@@ -27,13 +27,25 @@ COMPASS_URL = "https://compass.jinritemai.com/shop/chance/product-rank"
 EXT_DIR = os.environ.get("COMPASS_EXT_DIR") or "/data/xuanpin/extensions/罗盘插件"
 
 
-def ensure_extension(port):
+def ensure_extension(port, browser=None):
     """向指定 CDP 端口的浏览器加载罗盘插件（幂等，重复调用返回同一 id）。
     必须在浏览器就绪后、导航到罗盘页之前调用，content script 才会注入。
-    失败只记录日志，绝不影响采集/发布主流程。返回扩展 id 或 None。"""
+    失败只记录日志，绝不影响采集/发布主流程。返回扩展 id 或 None。
+
+    browser: 已经连上的 Playwright Browser 对象。切号时调用方正处在
+    sync_playwright() 上下文里，不能再嵌套一个 sync_playwright()（会报
+    "It looks like you are using Playwright Sync API inside the asyncio loop"），
+    所以直接复用外层连接开 CDP 会话；不传时才按旧方式自建。
+    """
     if not os.path.isdir(EXT_DIR):
         return None
     try:
+        if browser is not None:
+            sess = browser.new_browser_cdp_session()
+            r = sess.send("Extensions.loadUnpacked", {"path": EXT_DIR})
+            ext_id = r.get("id") if isinstance(r, dict) else None
+            log(f"[插件] 端口 {port} 已加载罗盘插件 id={ext_id}")
+            return ext_id
         from playwright.sync_api import sync_playwright
         with sync_playwright() as pw:
             b = pw.chromium.connect_over_cdp(f"http://127.0.0.1:{port}")

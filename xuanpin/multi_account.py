@@ -145,12 +145,17 @@ def open_tab(port, url=COMPASS_URL):
     return False
 
 
-def launch_chrome(acc, exe=None, wait=20):
-    """启动(或复用已运行的)某账号专用 Chrome, 打开罗盘页面; 返回 CDP 是否可用"""
+def launch_chrome(acc, exe=None, wait=20, load_ext=True):
+    """启动(或复用已运行的)某账号专用 Chrome, 打开罗盘页面; 返回 CDP 是否可用
+
+    load_ext=False: 只启动浏览器, 不在这里加载插件 —— 切号流程本身处在
+    sync_playwright() 上下文里, 由调用方连上 CDP 后用 ensure_extension(port, browser=br)
+    加载，避免嵌套 sync_playwright 报错。"""
     if cdp_alive(acc.get("port", 0)):
         # 浏览器已在运行: 不能再拉起同 profile 的 Chrome(会被现有进程吞掉, 不弹窗),
         # 改为在现有窗口里新开罗盘标签页
-        wcommon.ensure_extension(acc["port"])   # 已在跑也补一次(扩展不持久, 幂等)
+        if load_ext:
+            wcommon.ensure_extension(acc["port"])   # 已在跑也补一次(扩展不持久, 幂等)
         opened = open_tab(acc["port"], COMPASS_URL)
         log(f"账号[{acc['name']}] 浏览器已在运行, "
             f"{'已新开罗盘标签页' if opened else '未能新开标签页, 请到任务栏找浏览器窗口'}")
@@ -185,7 +190,8 @@ def launch_chrome(acc, exe=None, wait=20):
     for _ in range(wait * 2):
         time.sleep(0.5)
         if cdp_alive(acc["port"]):
-            wcommon.ensure_extension(acc["port"])   # CDP 就绪后加载罗盘插件
+            if load_ext:
+                wcommon.ensure_extension(acc["port"])   # CDP 就绪后加载罗盘插件
             return True
     return False
 

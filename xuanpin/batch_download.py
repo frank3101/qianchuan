@@ -836,10 +836,15 @@ class AccountSwitcher:
         self.used = set()            # 已用尽/已试过的账号名
         self._conns = []             # 保住 playwright 连接引用
 
-    def switch(self):
+    def switch(self, exhausted=True):
+        """切到下一个已登录的备用罗盘账号。
+        exhausted=True 表示当前账号是「确实配额用尽」才离开 → 把当前账号记为 0；
+        exhausted=False 表示只是当前账号请求失败(临时故障/换号重试) → 不能把它的
+        配额误写成 0，否则一次失败会把后面所有账号的配额都记成 0 全部失效。"""
         if not self.enabled:
             return False
-        multi_account.record_quota(self.cur, 0)   # 当前账号配额已用尽, 记下来供界面显示
+        if exhausted:
+            multi_account.record_quota(self.cur, 0)   # 当前账号配额已用尽, 记下来供界面显示
         for acc in multi_account.list_accounts():
             if acc["name"] in self.used or acc["name"] == self.cur:
                 continue
@@ -848,24 +853,35 @@ class AccountSwitcher:
                 self.used.add(acc["name"])
                 continue
             try:
-                if not multi_account.launch_chrome(acc, wait=15):
+                if not multi_account.launch_chrome(acc, wait=15, load_ext=False):
                     log(f"  账号[{acc['name']}] 浏览器启动失败, 跳过")
                     self.used.add(acc["name"])
                     continue
                 br = self.p.chromium.connect_over_cdp(
                     f"http://127.0.0.1:{acc['port']}")
                 self._conns.append(br)
+                # 复用外层 Playwright 连接加载罗盘插件（不能嵌套 sync_playwright）
+                ext_id = wcommon.ensure_extension(acc["port"], browser=br)
                 ctx = br.contexts[0]
                 pg = None
                 for q in ctx.pages:
                     if "compass.jinritemai.com" in q.url:
                         pg = q
                         break
+                navigated = False
                 if pg is None:
                     pg = ctx.new_page()
                     pg.goto(wcommon.COMPASS_URL, wait_until="domcontentloaded", timeout=60000)
+                    navigated = True
                 elif "compass.jinritemai.com" not in pg.url:
                     pg.goto(wcommon.COMPASS_URL, wait_until="domcontentloaded", timeout=60000)
+                    navigated = True
+                if ext_id and not navigated:
+                    # 页面在插件加载前就打开了: 刷新一次让 content script 注入
+                    try:
+                        pg.reload(wait_until="domcontentloaded", timeout=60000)
+                    except Exception:
+                        pass
                 pg.wait_for_timeout(4000)
                 if not _compass_logged_in(pg):
                     log(f"  账号[{acc['name']}] 罗盘未登录, 跳过 (界面点「罗盘多账号管理」补登录)")
@@ -918,9 +934,12 @@ def quota_pause_banner(extra=""):
     log("=" * 66)
 
 
-def download_video_list(videos, out_dir, words_upper, api, qstate, chanxuan_src=False):
+def download_video_list(videos, out_dir, words_upper, api, qstate, chanxuan_src=False,
+                        known_rows=None):
     """违规词过滤 + 解析 + 下载一个商品的视频列表。
     qstate: {"left": 罗盘剩余配额或None, "exhausted": bool} (仅罗盘来源会改写)
+    known_rows: 上一次尝试已产生的行（换号重试时沿用旧 video_id，且已存在的文件
+    直接跳过、不再调 entity_by_ref 浪费新账号配额）
     返回 (rows, excluded, got, quota_stop)"""
     rows, excluded = [], []
     got = 0
@@ -935,6 +954,21 @@ def download_video_list(videos, out_dir, words_upper, api, qstate, chanxuan_src=
             continue
         if got >= MAX_VIDEOS:
             break
+        # 已下载过的视频先跳过（必须在 ref_to_video 之前判断，否则会白耗新账号配额）
+        _seq = got + 1
+        _fp = os.path.join(out_dir, f"视频-{_seq}.mp4")
+        if os.path.exists(_fp) and os.path.getsize(_fp) > 1048576:
+            log("    - 已存在, 跳过下载")
+            old_vid = ""
+            try:
+                if known_rows and len(known_rows) >= _seq:
+                    old_vid = str(known_rows[_seq - 1][1] or "")
+            except Exception:
+                old_vid = ""
+            rows.append([_seq, old_vid or v.get("video_id") or "", vname, author, "",
+                         f"{os.path.getsize(_fp)/1048576:.1f}", "已存在"])
+            got += 1
+            continue
         if v.get("video_id"):
             # 蝉选来源: 已有抖音视频ID, 不消耗罗盘配额
             vid = v["video_id"]
@@ -952,7 +986,9 @@ def download_video_list(videos, out_dir, words_upper, api, qstate, chanxuan_src=
                     qstate["exhausted"] = True
                     log(f"  ⛔ 罗盘今日视频配额已用完 (0/{QUOTA_DAILY})")
                 else:
-                    log(f"  未取到视频ID (今日剩余配额: {qstate['left']}), 停止本商品")
+                    _err = r2.get("err") or ""
+                    log(f"  未取到视频ID (今日剩余配额: {qstate['left']})"
+                        + (f" err={_err[:100]}" if _err else "") + ", 停止本商品")
                 quota_stop = True
                 rows.append([got + 1, "", vname, author, "", "", "配额不足或失败"])
                 break
@@ -975,11 +1011,6 @@ def download_video_list(videos, out_dir, words_upper, api, qstate, chanxuan_src=
         PARSE_ALERT["streak"] = 0   # 有成功解析就清零，避免偶发失败误报
         seq = got + 1
         fpath = os.path.join(out_dir, f"视频-{seq}.mp4")
-        if os.path.exists(fpath) and os.path.getsize(fpath) > 1048576:
-            log(f"    - 已存在, 跳过下载")
-            rows.append([seq, vid, vname, author, "", f"{os.path.getsize(fpath)/1048576:.1f}", "已存在"])
-            got += 1
-            continue
         # 比例过滤: 不是 9:16 竖屏 / 16:9 横屏的直接排除，不下载
         if ASPECT_FILTER:
             dim = probe_aspect(url)
@@ -1133,7 +1164,7 @@ def main():
             log(f"罗盘多账号切换: 已开启 (主浏览器 + {n_extra} 个备用账号, 配额用尽自动切换)")
             if multi_account.quota_of(multi_account.MAIN_NAME) == 0:
                 log("账号1(主浏览器) 今日配额已用完(历史记录), 先尝试切换备用账号...")
-                if not mgr.switch():
+                if not mgr.switch(exhausted=True):
                     log("没有可用备用账号, 仍用主浏览器(配额接口会按实际返回处理)")
         cart_page = None
 
@@ -1309,7 +1340,7 @@ def main():
             # 罗盘配额用尽后的处理: 多账号=切下一个账号继续; compass=暂停; auto=切蝉选
             if not args.ignore_quota and (qstate["exhausted"] or qstate["left"] == 0):
                 multi_account.record_quota(mgr.cur, 0)   # 界面显示: 当前账号今日已用尽
-                if mgr.enabled and mgr.switch():
+                if mgr.enabled and mgr.switch(exhausted=True):
                     qstate = {"left": None, "exhausted": False}
                     quota_exhausted = False
                 elif args.source == "compass":
@@ -1364,7 +1395,7 @@ def main():
                     if meta and meta.get("cat1") and meta["cat1"] != prod.get("cat1"):
                         prod["cat1"] = meta["cat1"]
                         log(f"  按罗盘类目重试: {meta['cat1']}")
-                        videos, desc, pinfo = find_product_videos(api, prod, cats, cache)
+                        videos, desc, pinfo = find_product_videos(mgr.api, prod, cats, cache)
                 # 罗盘命中且表格行缺类目(手动选品): 把扫到的类目回填表格
                 if videos:
                     _backfill_cat(pid, desc)
@@ -1440,13 +1471,40 @@ def main():
             # ---- 罗盘配额中途用尽 + 多账号: 切下一个账号, 立刻把本商品剩余视频下完 ----
             acc_retry = 0
             while (quota_stop and not use_cx_only and mgr.enabled
-                   and acc_retry < 10 and mgr.switch()):
+                   and acc_retry < 10):
+                was_exhausted = bool(qstate.get("exhausted")
+                                     or qstate.get("left") == 0 or quota_exhausted)
+                if not mgr.switch(exhausted=was_exhausted):
+                    break
                 qstate = {"left": None, "exhausted": False}
                 quota_exhausted = False
                 quota_stop = False
                 log(f"  用新账号[{mgr.cur}]继续下载本商品剩余视频")
+                # 罗盘榜单的 video_ref 与取它的账号绑定：换号后必须用新账号重新取一次
+                # 本商品视频列表，不能拿旧账号的 video_ref 去请求（会直接失败并把
+                # 新账号误判成配额为 0）。
+                v_new, d_new = None, ""
+                for _try in range(2):
+                    try:
+                        v_new, d_new, _pi = find_product_videos(
+                            mgr.api, prod, cats, cache)
+                    except Exception as e:
+                        v_new, d_new = None, f"重新获取异常: {e}"
+                    if v_new:
+                        break
+                    try:
+                        mgr.api.page.wait_for_timeout(1500)
+                    except Exception:
+                        pass
+                if not v_new:
+                    log(f"  新账号重新获取素材列表失败({d_new})，换下一个账号（不扣该号配额）")
+                    quota_stop = True
+                    acc_retry += 1
+                    continue
+                videos = v_new
                 rows, excluded, got, quota_stop = download_video_list(
-                    videos, out_dir, words_upper, mgr.api, qstate, chanxuan_src=False)
+                    videos, out_dir, words_upper, mgr.api, qstate,
+                    chanxuan_src=False, known_rows=rows)
                 if qstate.get("exhausted"):
                     quota_exhausted = True
                 if qstate.get("left") is not None:
