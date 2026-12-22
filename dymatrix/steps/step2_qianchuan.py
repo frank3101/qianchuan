@@ -235,7 +235,7 @@ def run(page, account, ledger, cfg, products, pool=None, pause_fn=None,
                 _visibility(page)
                 _preflight(page)
                 _confirm_material_dialog(page)
-                _verify_materials(page, expect_n)
+                _verify_materials(page, expect_n, is_chengfang=True)
                 _soft_dismiss(page)
             else:
                 _verify_materials(page, expect_n)
@@ -1895,10 +1895,10 @@ def _confirm_material_dialog(page):
     print("    [千川] 乘方自选素材弹窗已确定关闭")
 
 
-def _verify_materials(page, expect_n):
-    """确定后核对创建页「素材」区计数（页面有「已添加 x/50」）。
+def _verify_materials(page, expect_n, is_chengfang=False):
+    """确定后核对创建页「素材」区计数（全域有「已添加 x/50」）。
 
-    注意：页面上有三个长得一样的计数（2026-11 改版实测截图）：
+    全域投放页面上有三个长得一样的计数（2026-11 改版实测截图）：
       - 推销商品区「已添加 1/30」（商品数）
       - 素材区    「已添加 4/50」（素材数 ← 要的就是这个）
       - 标题区    「已添加: 0/30」（标题条数）
@@ -1907,18 +1907,39 @@ def _verify_materials(page, expect_n):
     策略：
       1) 优先取分母为 50 的计数（素材上限 50，另两个是 30）
       2) 交叉验证：数视频素材卡片（00:13 这类时长角标）
+
+    乘方（is_chengfang=True，2026-12-22 实测）：「添加自选素材」弹窗点
+    确定关闭后，主页面商品行的素材列不再显示「已添加 x/50」，而是显示
+    「共 10 条自选素材 1 条标题」；此时页面唯一剩余「已添加 x/30」是
+    商品数（1/30），旧逻辑会误判成只加了 1 条。乘方改用「共 N 条自选素材」
+    的 N 作为素材数，找不到该文案时才回退旧逻辑。
     素材没齐就点发布 = 建出一个没有素材的计划，必须在这里拦下来。
     """
     deadline = time.time() + 120
-    last, cands, cards = -1, [], -1
+    last, cands, cards, cf_last = -1, [], -1, -1
+    cf_re = re.compile(r"共\s*(\d+)\s*条\s*自选素材")
     while time.time() < deadline:
         body = page.inner_text("body")
         cands = [(int(n), int(d))
                  for n, d in re.findall(r"已添加[:：]?\s*(\d+)\s*/\s*(\d+)",
                                         body)]
+        cf_nums = [int(n) for n in cf_re.findall(body)]
+        cf_last = max(cf_nums) if cf_nums else -1
         # 分母 50 的是素材计数；没有就退回全部候选里最大的
         mat = [n for n, d in cands if d == 50]
         last = max(mat) if mat else (max((n for n, _ in cands), default=-1))
+        if is_chengfang and cf_last >= 0:
+            if cf_last >= expect_n:
+                print(f"    [千川] 乘方素材核对通过：共 {cf_last} 条自选素材"
+                      f"（期望 {expect_n}）")
+                return
+            # 乘方主页面剩下的「已添加 1/30」是商品数，不能拿它当素材数兜底
+            page.wait_for_timeout(4000)
+            continue
+        if cf_last >= expect_n:
+            print(f"    [千川] 素材核对通过（自选素材计数）：共 {cf_last} 条"
+                  f"（期望 {expect_n}）")
+            return
         if last >= expect_n:
             print(f"    [千川] 素材核对通过：已添加 {last}（期望 {expect_n}）")
             return
@@ -1936,8 +1957,11 @@ def _verify_materials(page, expect_n):
                 return
         page.wait_for_timeout(4000)
     _shot(page, "qc_material_missing")
+    got = (f"乘方自选素材 共 {cf_last} 条"
+           if is_chengfang and cf_last >= 0
+           else f"素材计数 已添加 {last}")
     raise RuntimeError(
-        f"素材没有全部加入计划：素材计数 已添加 {last}，期望 {expect_n}，"
+        f"素材没有全部加入计划：{got}，期望 {expect_n}，"
         f"页面所有计数 {cands or '无'}。"
         "请对照程序目录的 qc_material_missing.png 确认素材区实际数量；"
         "确认少了就用「补建千川」重建")
