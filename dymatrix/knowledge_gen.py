@@ -139,7 +139,7 @@ def validate_topic(raw, existing):
         pt, pb = _clean(pg.get("title")), _clean(pg.get("body"))
         if not (2 <= len(pt) <= 10):
             return None, f"小标题长度不合规: {pt[:12]}"
-        if not (15 <= len(pb) <= 90):
+        if not (10 <= len(pb) <= 90):
             return None, f"正文长度不合规({len(pb)})"
         pages.append({"title": pt, "body": pb})
     text = " ".join([tag, title, sub] + cover + seeds
