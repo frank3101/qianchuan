@@ -37,12 +37,13 @@ TITLE_MAX = 20
 S_TIMEOUT = sp.S_TIMEOUT
 
 
-def _prepare_ai_images(cfg, product):
-    """确保该商品有 AI 重绘商品图（保留原图，生成/复用 ai_images/ 下变体）。"""
+def _prepare_ai_images(cfg, product, seq=None):
+    """确保该商品有可用的 AI 重绘商品图（保留原图，ai_images/ 下按账号分批）。
+    seq 传入账号序号：不同账号发同一商品各用自己的一套图，不会重复。"""
     prod_dir = sp._prod_dir(cfg, product)
     if not os.path.isdir(prod_dir):
         raise RuntimeError(f"商品目录不存在: {prod_dir}")
-    imgs = agnes_img.ensure_ai_images(cfg, prod_dir, product["pid"])
+    imgs = agnes_img.ensure_ai_images(cfg, prod_dir, product["pid"], seq=seq)
     if not imgs:
         raise RuntimeError("AI 商品图生成结果为空")
     print(f"    [AI图] 本次上传 {len(imgs)} 张："
@@ -249,7 +250,7 @@ def _publish_one(page, account, ledger, cfg, product, used_vids=None,
     meta = product_meta.get(cfg, product["pid"])
     desc, seeds, need, lib, engine = sp._prepare_copy(
         cfg, product, meta, title_override)
-    images = _prepare_ai_images(cfg, product)
+    images = _prepare_ai_images(cfg, product, seq)
 
     # ---------- 1. 打开发布页 + 上传 AI 图片 ----------
     _upload_images(page, images)

@@ -67,7 +67,7 @@ def _abs_image_paths(prod_dir, names):
     for n in names or []:
         p = n if os.path.isabs(str(n)) else os.path.join(d, str(n))
         if os.path.isfile(p) and os.path.getsize(p) > 0:
-            out.append(p)
+            out.append(os.path.normpath(p))
     return out
 
 
@@ -91,12 +91,63 @@ def _params_of(ia, count, prompt):
     }
 
 
+def _load_batches(prod_dir):
+    """读取 {sig, batches} 结构；旧版清单（只有一套 images）转成 legacy 批次，
+    不再分配给任何账号（不知道当年是哪个号用过，避免重复图）。"""
+    man = _load_manifest(prod_dir)
+    batches = man.get("batches")
+    if not isinstance(batches, list):
+        batches = []
+        imgs = man.get("images") or []
+        if imgs:
+            batches = [{
+                "id": "legacy",
+                "images": list(imgs),
+                "seqs": ["legacy"],
+                "sig": man.get("sig") or {},
+                "created_at": man.get("updated_at") or "",
+            }]
+    return man, batches
+
+
+def _batch_paths(prod_dir, batch):
+    return _abs_image_paths(prod_dir, batch.get("images") or [])
+
+
+def _next_batch_id(prod_dir, batches):
+    used = {str(b.get("id")) for b in batches}
+    i = 1
+    while True:
+        bid = "b%d" % i
+        if bid not in used and not os.path.exists(
+                os.path.join(ai_image_dir(prod_dir), bid)):
+            return bid
+        i += 1
+
+
+def _save_manifest(prod_dir, man, verbose=True):
+    try:
+        os.makedirs(ai_image_dir(prod_dir), exist_ok=True)
+        tmp = _manifest_path(prod_dir) + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(man, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, _manifest_path(prod_dir))
+        return True
+    except Exception as e:
+        if verbose:
+            print(f"    [AI图] 清单写入失败（不影响发布）: {e}")
+        return False
+
+
 def ensure_ai_images(cfg, prod_dir, pid, count=None, prompt=None,
-                     regenerate=False, verbose=True):
+                     regenerate=False, verbose=True, seq=None):
     """确保该商品有可用的 AI 重绘图片，返回图片绝对路径列表。
 
-    - 原主图不动；AI 图存 <prod_dir>/ai_images/
-    - 已生成且原图/提示词/模型/尺寸/张数未变时直接复用
+    - 原主图不动；AI 图存 <prod_dir>/ai_images/<批次>/，一套图一个子目录
+    - seq 给了时按账号隔离批次：每个账号首次发某商品生成自己的一套；
+      同账号再次发布复用自己那套（不重复扣费）；不同账号不共用同一批图
+    - seq=None（旧调用/测试）时沿用最近一套可用图
+    - 原图/提示词/模型/尺寸/张数任一变 → 参数指纹变化，旧批次不再匹配
     - cfg["image_ai"] 提供密钥池与参数；未配置密钥时报错（让上层跳过/记录失败）
     """
     ia = dict((cfg or {}).get("image_ai") or {})
@@ -114,28 +165,58 @@ def ensure_ai_images(cfg, prod_dir, pid, count=None, prompt=None,
 
     params = _params_of(ia, n, prompt)
     sig = {"source": _img_fingerprint(orig), "params": params}
-    man = _load_manifest(prod_dir)
-    cached = _abs_image_paths(prod_dir, man.get("images") or [])
-    if (not regenerate and man.get("sig") == sig
-            and len(cached) >= n):
-        picked = cached[:n]
-        if verbose:
-            print(f"    [AI图] 复用已有 {len(picked)} 张："
-                  f"{[os.path.basename(p) for p in picked]}")
-        return picked
+    ai_dir = ai_image_dir(prod_dir)
+    man, batches = _load_batches(prod_dir)
+
+    def _usable(b):
+        return (b.get("sig") or {}) == sig and len(_batch_paths(prod_dir, b)) >= n
+
+    chosen = None
+    dirty = False
+    if not regenerate:
+        usable = [b for b in batches if _usable(b)]
+        if seq is not None:
+            sseq = str(seq)
+            for b in reversed(usable):
+                if any(str(x) == sseq for x in (b.get("seqs") or [])):
+                    chosen = b
+                    break
+            if chosen is None:
+                for b in usable:
+                    if not (b.get("seqs") or []):
+                        chosen = b
+                        b["seqs"] = [seq]
+                        dirty = True
+                        break
+        elif usable:
+            chosen = usable[-1]
+        if chosen is not None:
+            picked = _batch_paths(prod_dir, chosen)[:n]
+            if verbose:
+                who = f"（账号{seq}）" if seq is not None else ""
+                print(f"    [AI图] 复用批次 {chosen.get('id', '?')}{who}："
+                      f"{len(picked)} 张 {[os.path.basename(p) for p in picked]}")
+            if dirty:
+                man["batches"] = batches
+                _save_manifest(prod_dir, man, verbose)
+            return picked
 
     keys = ia.get("api_keys")
     if isinstance(keys, (list, tuple)):
         keys = "\n".join(str(x) for x in keys)
     if not str(keys or "").strip():
         raise RuntimeError("未配置 Agnes 商品图 AI 密钥（设置 → 商品图 AI → API Key）")
-    out_dir = ai_image_dir(prod_dir)
+
+    bid = _next_batch_id(prod_dir, batches)
+    out_dir = os.path.join(ai_dir, bid)
     os.makedirs(out_dir, exist_ok=True)
     if verbose:
-        print(f"    [AI图] 生成 {n} 张变体（{params['model']} / {params['size']}）"
+        who = f"（账号{seq}）" if seq is not None else ""
+        print(f"    [AI图] 生成新批次 {bid}{who}：{n} 张变体"
+              f"（{params['model']} / {params['size']}）"
               f" 原图={os.path.basename(orig)}…")
     t0 = time.time()
-    result, paths = agnes_keypool_img2img(
+    result, raw_paths = agnes_keypool_img2img(
         api_keys=keys,
         image_list=[orig],
         output_dir=out_dir,
@@ -148,28 +229,42 @@ def ensure_ai_images(cfg, prod_dir, pid, count=None, prompt=None,
         concurrency=int(ia.get("concurrency", 2) or 1),
         timeout=int(ia.get("timeout", 180) or 180),
     )
-    paths = _abs_image_paths(prod_dir, [os.path.basename(p) for p in (paths or [])])
+    paths = []
+    for p in (raw_paths or []):
+        p2 = os.path.join(out_dir, os.path.basename(p))
+        if os.path.isfile(p2) and os.path.getsize(p2) > 0:
+            paths.append(p2)
+    if not paths:  # 兜底：按批次内实际文件找
+        paths = [os.path.join(out_dir, f) for f in sorted(os.listdir(out_dir))
+                 if f.lower().endswith(IMG_EXTS)
+                 and os.path.getsize(os.path.join(out_dir, f)) > 0]
     if not paths:
         err = (result or {}).get("error") or "未知错误"
         raise RuntimeError(f"Agnes 生成商品图失败: {str(err)[:300]}")
-    man = {
+    rel_names = [os.path.relpath(p, ai_dir).replace("\\", "/") for p in paths]
+    elapsed = round(time.time() - t0, 1)
+    batches.append({
+        "id": bid,
+        "images": rel_names,
+        "seqs": ([seq] if seq is not None else []),
+        "sig": sig,
+        "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "elapsed": elapsed,
+        "ok": len(paths), "fail": max(0, n - len(paths)),
+    })
+    man = dict(man or {})
+    man.update({
         "pid": str(pid),
         "sig": sig,
-        "images": [os.path.basename(p) for p in paths],
+        "images": rel_names,          # 兼容旧字段 = 最近生成的批次
         "updated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-        "elapsed": round(time.time() - t0, 1),
+        "elapsed": elapsed,
         "ok": len(paths), "fail": max(0, n - len(paths)),
-    }
-    try:
-        tmp = _manifest_path(prod_dir) + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(man, f, ensure_ascii=False, indent=1)
-        os.replace(tmp, _manifest_path(prod_dir))
-    except Exception as e:
-        if verbose:
-            print(f"    [AI图] 清单写入失败（不影响发布）: {e}")
+        "batches": batches,
+    })
+    _save_manifest(prod_dir, man, verbose)
     if verbose:
-        print(f"    [AI图] 完成 {len(paths)}/{n} 张，耗时 {time.time() - t0:.1f}s："
+        print(f"    [AI图] 批次 {bid} 完成 {len(paths)}/{n} 张，耗时 {elapsed}s："
               f"{[os.path.basename(p) for p in paths]}")
     return paths
 
