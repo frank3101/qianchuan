@@ -59,6 +59,26 @@ def _norm_title(s):
     return re.sub(r"[^\u4e00-\u9fa5A-Za-z0-9]", "", str(s or "")).lower()
 
 
+def _title_too_close(title, existing):
+    """标题近重复：完全相同 / 互相包含 / 有连续 4 字重合 / 双字重合度 ≥0.5。"""
+    a = _norm_title(title)
+    if not a:
+        return ""
+    ab = {a[i:i + 2] for i in range(len(a) - 1)} if len(a) > 1 else {a}
+    for t in existing:
+        b = _norm_title(t.get("title"))
+        if not b:
+            continue
+        if a == b or a in b or b in a:
+            return t.get("title") or ""
+        if len(a) >= 4 and any(a[i:i + 4] in b for i in range(len(a) - 3)):
+            return t.get("title") or ""
+        bb = {b[i:i + 2] for i in range(len(b) - 1)} if len(b) > 1 else {b}
+        if ab and bb and len(ab & bb) / float(len(ab | bb)) >= 0.5:
+            return t.get("title") or ""
+    return ""
+
+
 # ---------------------------------------------------------------- 单主题校验
 def validate_topic(raw, existing):
     """校验/规范化一个模型生成的主题；通过返回 (topic, "")，否则 (None, 原因)。"""
@@ -126,9 +146,10 @@ def validate_topic(raw, existing):
             salt += 1
     topic = {"id": rid, "domain": dom, "tag": tag, "title": title,
              "cover": cover, "sub": sub, "seeds": seeds, "pages": pages}
-    # 标题重复 / 文案相似度查重（against 全库 existing）
-    if _norm_title(title) in {_norm_title(t.get("title")) for t in existing}:
-        return None, f"标题与已有主题重复: {title}"
+    # 标题近重复 / 文案相似度查重（against 全库 existing）
+    near = _title_too_close(title, existing)
+    if near:
+        return None, f"标题与已有主题太像: {title} ≈ {near}"
     sim, sid = health_assets.max_similarity(topic, existing)
     if sim >= health_assets.SIM_THRESHOLD:
         return None, f"文案与已有主题「{sid}」相似度 {sim:.2f} 过高"
