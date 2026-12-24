@@ -9,11 +9,13 @@
 """
 import ast
 import base64
+import hashlib
 import io
 import json
 import os
 import random
 import re
+import shutil
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -139,13 +141,48 @@ def _save_manifest(prod_dir, man, verbose=True):
         return False
 
 
+def _file_sha256(path):
+    try:
+        with open(path, "rb") as fh:
+            return hashlib.sha256(fh.read()).hexdigest()
+    except Exception:
+        return ""
+
+
+def _all_image_hashes(ai_dir, exclude_dir=None):
+    """ai_images/ 下所有已有 AI 图文件的 sha256 集合（夜间新图去重校验用）。
+    exclude_dir：本次新生成的批次目录，不参与比对。"""
+    out = set()
+    if not os.path.isdir(ai_dir):
+        return out
+    ex = (os.path.normcase(os.path.abspath(exclude_dir))
+          if exclude_dir else None)
+    for root, dirs, files in os.walk(ai_dir):
+        if ex:
+            dirs[:] = [d for d in dirs
+                       if os.path.normcase(os.path.abspath(
+                           os.path.join(root, d))) != ex]
+        for f in files:
+            if not f.lower().endswith(IMG_EXTS):
+                continue
+            h = _file_sha256(os.path.join(root, f))
+            if h:
+                out.add(h)
+    return out
+
+
 def ensure_ai_images(cfg, prod_dir, pid, count=None, prompt=None,
-                     regenerate=False, verbose=True, seq=None):
+                     regenerate=False, verbose=True, seq=None,
+                     night=False, dedupe_retries=2):
     """确保该商品有可用的 AI 重绘图片，返回图片绝对路径列表。
 
     - 原主图不动；AI 图存 <prod_dir>/ai_images/<批次>/，一套图一个子目录
     - seq 给了时按账号隔离批次：每个账号首次发某商品生成自己的一套；
       同账号再次发布复用自己那套（不重复扣费）；不同账号不共用同一批图
+    - night=True（夜间补健康分图文）：强制生成全新批次、永不复用已有批次，
+      批次标 night（白天也不会复用）；新图做 sha256 去重校验——与 ai_images/
+      下所有历史图、以及批次内彼此都不能字节相同，重复就重试，重试仍重复
+      直接报错不发布，确保夜间图文绝不重复。
     - seq=None（旧调用/测试）时沿用最近一套可用图
     - 原图/提示词/模型/尺寸/张数任一变 → 参数指纹变化，旧批次不再匹配
     - cfg["image_ai"] 提供密钥池与参数；未配置密钥时报错（让上层跳过/记录失败）
@@ -169,11 +206,14 @@ def ensure_ai_images(cfg, prod_dir, pid, count=None, prompt=None,
     man, batches = _load_batches(prod_dir)
 
     def _usable(b):
+        # 夜间批次（night=True）永不复用；night 模式也不复用任何已有批次
+        if night or b.get("night"):
+            return False
         return (b.get("sig") or {}) == sig and len(_batch_paths(prod_dir, b)) >= n
 
     chosen = None
     dirty = False
-    if not regenerate:
+    if not regenerate and not night:
         usable = [b for b in batches if _usable(b)]
         if seq is not None:
             sseq = str(seq)
@@ -207,43 +247,75 @@ def ensure_ai_images(cfg, prod_dir, pid, count=None, prompt=None,
     if not str(keys or "").strip():
         raise RuntimeError("未配置 Agnes 商品图 AI 密钥（设置 → 商品图 AI → API Key）")
 
-    bid = _next_batch_id(prod_dir, batches)
-    out_dir = os.path.join(ai_dir, bid)
-    os.makedirs(out_dir, exist_ok=True)
-    if verbose:
-        who = f"（账号{seq}）" if seq is not None else ""
-        print(f"    [AI图] 生成新批次 {bid}{who}：{n} 张变体"
-              f"（{params['model']} / {params['size']}）"
-              f" 原图={os.path.basename(orig)}…")
-    t0 = time.time()
-    result, raw_paths = agnes_keypool_img2img(
-        api_keys=keys,
-        image_list=[orig],
-        output_dir=out_dir,
-        prompt=params["prompt"],
-        model=params["model"],
-        size=params["size"],
-        gen_count=n,
-        api_base=params["api_base"],
-        max_retries=int(ia.get("max_retries", 4) or 4),
-        concurrency=int(ia.get("concurrency", 2) or 1),
-        timeout=int(ia.get("timeout", 180) or 180),
-    )
-    paths = []
-    for p in (raw_paths or []):
-        p2 = os.path.join(out_dir, os.path.basename(p))
-        if os.path.isfile(p2) and os.path.getsize(p2) > 0:
-            paths.append(p2)
-    if not paths:  # 兜底：按批次内实际文件找
-        paths = [os.path.join(out_dir, f) for f in sorted(os.listdir(out_dir))
-                 if f.lower().endswith(IMG_EXTS)
-                 and os.path.getsize(os.path.join(out_dir, f)) > 0]
-    if not paths:
-        err = (result or {}).get("error") or "未知错误"
-        raise RuntimeError(f"Agnes 生成商品图失败: {str(err)[:300]}")
+    attempts_total = (max(0, int(dedupe_retries)) + 1) if night else 1
+    last_dup = ""
+    for attempt in range(1, attempts_total + 1):
+        bid = _next_batch_id(prod_dir, batches)
+        out_dir = os.path.join(ai_dir, bid)
+        os.makedirs(out_dir, exist_ok=True)
+        if verbose:
+            who = f"（账号{seq}）" if seq is not None else ""
+            extra = (f" 去重重试第{attempt}/{attempts_total}次"
+                     if night and attempt > 1 else "")
+            print(f"    [AI图] 生成新批次 {bid}{who}{extra}：{n} 张变体"
+                  f"（{params['model']} / {params['size']}）"
+                  f" 原图={os.path.basename(orig)}…")
+        t0 = time.time()
+        result, raw_paths = agnes_keypool_img2img(
+            api_keys=keys,
+            image_list=[orig],
+            output_dir=out_dir,
+            prompt=params["prompt"],
+            model=params["model"],
+            size=params["size"],
+            gen_count=n,
+            api_base=params["api_base"],
+            max_retries=int(ia.get("max_retries", 4) or 4),
+            concurrency=int(ia.get("concurrency", 2) or 1),
+            timeout=int(ia.get("timeout", 180) or 180),
+        )
+        paths = []
+        for p in (raw_paths or []):
+            p2 = os.path.join(out_dir, os.path.basename(p))
+            if os.path.isfile(p2) and os.path.getsize(p2) > 0:
+                paths.append(p2)
+        if not paths:  # 兜底：按批次内实际文件找
+            paths = [os.path.join(out_dir, f) for f in sorted(os.listdir(out_dir))
+                     if f.lower().endswith(IMG_EXTS)
+                     and os.path.getsize(os.path.join(out_dir, f)) > 0]
+        if not paths:
+            err = (result or {}).get("error") or "未知错误"
+            raise RuntimeError(f"Agnes 生成商品图失败: {str(err)[:300]}")
+        if night:
+            # 硬校验：新图不能与任何历史 AI 图字节相同，批次内部也不能有重复图
+            old_hashes = _all_image_hashes(ai_dir, exclude_dir=out_dir)
+            hashes = [_file_sha256(p) for p in paths]
+            good = [h for h in hashes if h]
+            dup_inner = len(set(good)) < len(paths)
+            dup_old = bool(set(good) & old_hashes)
+            if dup_inner or dup_old:
+                reasons = []
+                if dup_inner:
+                    reasons.append("批次内有重复图")
+                if dup_old:
+                    reasons.append("与已有 AI 图完全相同")
+                last_dup = "、".join(reasons)
+                shutil.rmtree(out_dir, ignore_errors=True)
+                if verbose:
+                    print(f"    [AI图] 夜间去重校验未通过（{last_dup}），"
+                          + (f"将重新生成（第{attempt}/{attempts_total}次）…"
+                             if attempt < attempts_total
+                             else f"已重试{attempts_total}次仍重复，拒绝使用重复图"))
+                if attempt < attempts_total:
+                    continue
+                raise RuntimeError(
+                    f"夜间 AI 图去重校验失败（重试{attempts_total}次仍重复："
+                    f"{last_dup}），为防重复发布已中止")
+        break
+
     rel_names = [os.path.relpath(p, ai_dir).replace("\\", "/") for p in paths]
     elapsed = round(time.time() - t0, 1)
-    batches.append({
+    batch = {
         "id": bid,
         "images": rel_names,
         "seqs": ([seq] if seq is not None else []),
@@ -251,7 +323,10 @@ def ensure_ai_images(cfg, prod_dir, pid, count=None, prompt=None,
         "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "elapsed": elapsed,
         "ok": len(paths), "fail": max(0, n - len(paths)),
-    })
+    }
+    if night:
+        batch["night"] = True
+    batches.append(batch)
     man = dict(man or {})
     man.update({
         "pid": str(pid),

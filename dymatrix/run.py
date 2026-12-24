@@ -1564,12 +1564,47 @@ def _notify_night_result(account, ok):
         print(f"    [企微] 夜间发布通知推送失败: {e}")
 
 
+def _night_pick_product(prods, ledger, seq, picked_tonight, ptype):
+    """夜间补健康分选品（绝不重复）：
+      - 跳过该账号历史上发过的商品（白天视频/图文 + 夜间）→ 同账号不重发；
+      - 跳过今晚其他账号已选过的商品 → 同夜多账号不撞品；
+      - 优先全库从没被任何账号发过的商品，不够才放宽（仍保证本号没发过/今晚没选过）；
+      - 图文号必须有商品主图（要 AI 重绘）；视频号素材段必须是真实素材视频
+        （绝不用主图兜底动画段——用图片段补健康分仍会被扣分）。
+    返回商品 dict，没有可用返回 None。"""
+    import tpl_fx
+    import agnes_img
+    used_acc = ledger.used_pids(seq)
+    pub_map = ledger.published_map()
+    pool = []
+    for p in prods:
+        pid = p["pid"]
+        if pid in used_acc or pid in picked_tonight:
+            continue
+        if ptype == accounts_mgr.POST_TYPE_IMAGE:
+            if not agnes_img.find_main_image(p["dir"], pid):
+                continue
+        else:
+            if not tpl_fx.has_video_material(p["dir"], pid):
+                continue
+        pool.append(p)
+    if not pool:
+        return None
+    fresh_pool = [p for p in pool if not pub_map.get(p["pid"])]
+    return random.choice(fresh_pool or pool)
+
+
 def run_night_health(seqs, cfg):
     """每天 22:00（或企微菜单「健康分」确认后立即）：给已开启「夜间补发」的账号各发 1 条无购物车作品。
 
     规则：
       - 只处理账号管理里开启了「夜间补发」、且未封禁的账号（不再限健康分不足）；
-      - 从素材库随机选 1 个商品，用该账号模板现拼成片（tpl_fx.compose）；
+      - 选品绝不重复：跳过该账号历史发过的商品、今晚其他账号选过的商品，
+        优先全库从没被任何账号发过的商品；
+      - 按账号发布类型走：视频号=模板拼接真实素材视频段（不用图片兜底动画段）；
+        图文号=AI 重绘商品图，每次强制生成全新一套（标记 night 批次、白天也
+        不复用），生成后做 sha256 去重校验（与历史所有AI图/批次内都不许相同），
+        重复则重试，仍重复中止不发；
       - 标题/文案 = 当天日期（YYYY-MM-DD），不带话题；
       - 不挂购物车、不建千川计划；日志记在独立的 step1_night_publish，
         不占购物车日/周配额、不算每日发布条数、不进待补建千川清单；
@@ -1602,6 +1637,7 @@ def run_night_health(seqs, cfg):
     title = time.strftime("%Y-%m-%d")
     pool = BrowserPool(cfg)
     ok_n = 0
+    picked_tonight = set()   # 今晚已经选过的商品ID（多账号不撞品）
     try:
         for acc in health:
             seq = acc["seq"]
@@ -1616,26 +1652,23 @@ def run_night_health(seqs, cfg):
                     continue
                 run_cfg = json.loads(json.dumps(cfg))
                 run_cfg.setdefault("publish", {})["confirm"] = True
-                if accounts_mgr.post_type(acc) == accounts_mgr.POST_TYPE_IMAGE:
-                    p = random.choice(prods)
-                    print(f"    随机商品: {p['pid']}（图文：AI 商品图，"
+                ptype = accounts_mgr.post_type(acc)
+                p = _night_pick_product(prods, ledger, seq, picked_tonight, ptype)
+                if p is None:
+                    raise RuntimeError(
+                        "没有可用的未重复商品：夜间补健康分不重复发布"
+                        + ("（视频号还需「素材段=真实素材视频剪辑」）"
+                           if ptype != accounts_mgr.POST_TYPE_IMAGE
+                           else "（图文号商品需有主图）"))
+                picked_tonight.add(p["pid"])
+                if ptype == accounts_mgr.POST_TYPE_IMAGE:
+                    print(f"    选品: {p['pid']}（图文：全新 AI 商品图，"
                           f"标题={title}，不挂购物车直接发布）")
                     with pool.session(acc) as page:
                         r = step1i.publish_night(page, acc, ledger, run_cfg,
                                                  p, title=title)
                 else:
-                    # 2026-12-24 用户规则：补健康分的视频作品必须用「素材段
-                    # =真实素材视频剪辑」的商品，绝不能用主图兜底动画段
-                    # （用图片段补健康分仍会被扣分）。过滤不满足的不选。
-                    import tpl_fx
-                    cands = [x for x in prods
-                             if tpl_fx.has_video_material(x["dir"], x["pid"])]
-                    if not cands:
-                        raise RuntimeError(
-                            "没有「素材段=真实素材视频剪辑」的商品，"
-                            "不能用主图兜底动画段补健康分")
-                    p = random.choice(cands)
-                    print(f"    随机商品: {p['pid']}（视频：模板拼接，"
+                    print(f"    选品: {p['pid']}（视频：模板拼接，"
                           f"标题={title}，不挂购物车直接发布）")
                     with pool.session(acc) as page:
                         r = step1.publish_night(page, acc, ledger, run_cfg, p,

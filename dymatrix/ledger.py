@@ -257,14 +257,15 @@ class Ledger:
                     (p["pid"], p["fx_video"], p["video_count"]))
 
     def used_pids(self, seq):
-        """该账号历史上发布成功过的商品编号（演练不算）。
+        """该账号历史上发布成功过的商品编号（演练不算，含白天视频/图文+夜间补发）。
         用于分配时优先跳过：一个商品这个号发过了，就让给下一个号。"""
         out = set()
         try:
             with self.conn() as c:
                 for (detail,) in c.execute(
                         "SELECT detail FROM run_log WHERE seq=? AND "
-                        "step IN ('step1_publish','step1_image_publish') AND ok=1",
+                        "step IN ('step1_publish','step1_image_publish',"
+                        "'step1_night_publish') AND ok=1",
                         (seq,)):
                     detail = detail or ""
                     if detail.startswith("[演练]"):
@@ -277,13 +278,14 @@ class Ledger:
         return out
 
     def published_map(self):
-        """{pid: [seq,...]} 各商品被哪些账号真实发布过（演练不算，去重保序）"""
+        """{pid: [seq,...]} 各商品被哪些账号真实发布过（演练不算，去重保序，含夜间补发）"""
         out = {}
         try:
             with self.conn() as c:
                 for seq, detail in c.execute(
                         "SELECT seq, detail FROM run_log WHERE "
-                        "step IN ('step1_publish','step1_image_publish') "
+                        "step IN ('step1_publish','step1_image_publish',"
+                        "'step1_night_publish') "
                         "AND ok=1 ORDER BY id"):
                     detail = detail or ""
                     if detail.startswith("[演练]"):

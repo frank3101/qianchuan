@@ -37,13 +37,15 @@ TITLE_MAX = 20
 S_TIMEOUT = sp.S_TIMEOUT
 
 
-def _prepare_ai_images(cfg, product, seq=None):
+def _prepare_ai_images(cfg, product, seq=None, night=False):
     """确保该商品有可用的 AI 重绘商品图（保留原图，ai_images/ 下按账号分批）。
-    seq 传入账号序号：不同账号发同一商品各用自己的一套图，不会重复。"""
+    seq 传入账号序号：不同账号发同一商品各用自己的一套图，不会重复。
+    night=True（夜间补健康分）：强制生成全新一套，并与历史图去重校验。"""
     prod_dir = sp._prod_dir(cfg, product)
     if not os.path.isdir(prod_dir):
         raise RuntimeError(f"商品目录不存在: {prod_dir}")
-    imgs = agnes_img.ensure_ai_images(cfg, prod_dir, product["pid"], seq=seq)
+    imgs = agnes_img.ensure_ai_images(cfg, prod_dir, product["pid"],
+                                      seq=seq, night=night)
     if not imgs:
         raise RuntimeError("AI 商品图生成结果为空")
     print(f"    [AI图] 本次上传 {len(imgs)} 张："
@@ -240,7 +242,8 @@ def _fill_tags(page, desc, seeds, need, cfg):
 
 def _publish_one(page, account, ledger, cfg, product, used_vids=None,
                  skip_cart=False, title_override=None,
-                 log_step="step1_image_publish", save_last=False):
+                 log_step="step1_image_publish", save_last=False,
+                 night_ai=False):
     seq = account["seq"]
     used_vids = used_vids if used_vids is not None else set()
     if not skip_cart:
@@ -250,7 +253,7 @@ def _publish_one(page, account, ledger, cfg, product, used_vids=None,
     meta = product_meta.get(cfg, product["pid"])
     desc, seeds, need, lib, engine = sp._prepare_copy(
         cfg, product, meta, title_override)
-    images = _prepare_ai_images(cfg, product, seq)
+    images = _prepare_ai_images(cfg, product, seq, night=night_ai)
 
     # ---------- 1. 打开发布页 + 上传 AI 图片 ----------
     _upload_images(page, images)
@@ -367,9 +370,11 @@ def run(page, account, ledger, cfg, products, skip_cart=False):
 
 
 def publish_night(page, account, ledger, cfg, product, title=None):
-    """夜间/补健康分用图文作品：AI 商品图 + 标题=当天日期 + 不挂购物车直接发布。"""
+    """夜间/补健康分用图文作品：全新 AI 商品图（永不复用历史图，去重校验）
+    + 标题=当天日期 + 不挂购物车直接发布。"""
     title = title or time.strftime("%Y-%m-%d")
-    print(f"    [夜间图文] AI 商品图 + 标题「{title}」+ 不挂购物车 + 直接发布")
+    print(f"    [夜间图文] 全新 AI 商品图 + 标题「{title}」+ 不挂购物车 + 直接发布")
     return _publish_one(page, account, ledger, cfg, product,
                         skip_cart=True, title_override=title,
-                        log_step="step1_night_publish", save_last=False)
+                        log_step="step1_night_publish", save_last=False,
+                        night_ai=True)
