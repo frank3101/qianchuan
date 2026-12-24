@@ -1609,7 +1609,7 @@ def dm_account_setflag(seq: int, key: str = "one_by_one", value: int = 0):
 def dm_account_post_type(seq: int, value: str = "video"):
     """设置账号发布类型：
     - video=模板视频（白天挂车/夜间补发都走视频发布）
-    - image=AI商品图（白天挂车/夜间补发都走图文发布，不建千川/不设私密）
+    - image=AI商品图（白天挂车走图文发布，且与视频同流程：建千川/自动暂停/设私密；夜间补发不建千川）
     视频账号补健康分时只会选「素材段=真实素材视频」的商品。"""
     m, acc = _get_acc(seq)
     ptype = m.normalize_post_type(value)

@@ -148,13 +148,14 @@ def pending_qc(ledger, seq, only_pids=None, day=None, hours=168,
     published, seen = [], set()
     try:
         with ledger.conn() as c:
-            rows = [(r[0] or "", r[1] or "") for r in c.execute(
-                f"SELECT detail, ts FROM run_log WHERE seq=? AND "
-                f"step='step1_publish' AND ok=1 AND {cond} ORDER BY id ASC",
+            rows = [(r[0] or "", r[1] or "", r[2] or "") for r in c.execute(
+                f"SELECT detail, ts, step FROM run_log WHERE seq=? AND "
+                f"step IN ('step1_publish','step1_image_publish') AND ok=1 "
+                f"AND {cond} ORDER BY id ASC",
                 [seq] + params)]
     except Exception:
         rows = []
-    for detail, ts in rows:
+    for detail, ts, step in rows:
         if detail.startswith("[演练]"):
             continue
         m = re.match(r"(\d{8,25})\s", detail)
@@ -167,7 +168,10 @@ def pending_qc(ledger, seq, only_pids=None, day=None, hours=168,
         published.append({"pid": pid,
                           "vid": vid.group(1) if vid else "",
                           "title": (t.group(1).strip() if t else ""),
-                          "ts": ts})
+                          "ts": ts,
+                          "post_type": ("image"
+                                        if step == "step1_image_publish"
+                                        else "video")})
     done = {}          # pid -> 最后一次「建计划成功」的时间
     try:
         with ledger.conn() as c:
@@ -328,13 +332,15 @@ class _StepDone(Exception):
     """该账号流程已提前走完（如逐条发布模式），直接跳到本次运行汇总。"""
 
 
-def _one_by_one_run(page, acc, ledger, cfg, products, pool, flow, seq):
+def _one_by_one_run(page, acc, ledger, cfg, products, pool, flow, seq,
+                    is_image=False):
     """逐条发布模式（账号管理里按号设置 one_by_one）。
 
     目的：有些号发完作品没多久就被判违规扣健康分 —— 把作品公开曝光
     时间压到最短。每条商品：
-      抖音发 1 条（挂购物车）→ 千川轮询等商品可添加 → 建计划 + 传素材
-      → 素材传完立刻把这条作品设私密 → 再发下一条。
+      抖音发 1 条（挂购物车；is_image=True 走 AI 商品图图文）→
+      千川轮询等商品可添加 → 建计划 + 传素材 → 暂停（按开关）→
+      立刻把这条作品设私密 → 再发下一条。
     添加商品时提示「已存在」等无法添加的：跳过上传素材、不建计划，
     只把作品设私密（step2 的 QcPlanExists / QcCannotAdd 分支处理）。
 
@@ -438,7 +444,10 @@ def _one_by_one_run(page, acc, ledger, cfg, products, pool, flow, seq):
         pid = p["pid"]
         print(f"    --- 逐条模式 {idx}/{total}：{pid} ---")
         try:
-            r1 = step1.run(_cur_page(), acc, ledger, cfg, [p])
+            if is_image:
+                r1 = step1i.run(_cur_page(), acc, ledger, cfg, [p])
+            else:
+                r1 = step1.run(_cur_page(), acc, ledger, cfg, [p])
         except Exception as e:
             print(f"    [逐条] 抖音发布异常：{str(e)[:160]}，这条跳过")
             failed.append(pid)
@@ -466,7 +475,8 @@ def _one_by_one_run(page, acc, ledger, cfg, products, pool, flow, seq):
             continue        # 只发抖音不建计划：没有「可添加」这一步，直接下一条
         try:
             res = step2.run(
-                _cur_page(), acc, ledger, cfg, [p], pool=pool,
+                _cur_page(), acc, ledger, cfg,
+                [dict(p, _image_post=is_image)], pool=pool,
                 pause_fn=_make_pause_one(pool, acc, ledger, seq)
                 if flow.get("auto_pause", False) else None,
                 after_fn=_hide_pid,
@@ -913,50 +923,21 @@ def run_step(step_name, seqs, cfg, pid=None, day=None):
                                 print(f"    本次还能发 {left} 条")
                             products = alloc_products(ledger, left, seq=seq)
                             print(f"    分配商品: {[p['pid'] for p in products]}")
-                        # ---- 图文发布（账号「发布类型=图文」）----
-                        # 用 AI 重绘商品图发抖音图文作品；不挂千川计划、
-                        # 不设私密、不暂停（视频账号走下方原流程，互不影响）。
-                        if accounts_mgr.post_type(acc) == accounts_mgr.POST_TYPE_IMAGE:
+                        # ---- 发布方式：按账号「发布类型」分流 ----
+                        # image = AI 商品图 → 图文作品；video = 模板视频。
+                        # 两者后续流程完全一致：千川建计划（添加商品/等权限/
+                        # 自动暂停）→ 按开关设私密 → 收尾补建/兜底。
+                        is_image = (accounts_mgr.post_type(acc)
+                                    == accounts_mgr.POST_TYPE_IMAGE)
+                        if is_image:
                             print("    === 图文发布模式（AI 商品图 → 图文作品）"
-                                  "：不建千川、不设私密、不暂停 ===")
-                            batch_i = list(products)
-                            pub_i, failed_i, rounds_i = [], set(), 0
-                            while batch_i:
-                                rounds_i += 1
-                                r1 = step1i.run(page, acc, ledger, cfg, batch_i)
-                                pub_round = [r for r in r1
-                                             if not r.get("dry_run")]
-                                pub_i.extend(pub_round)
-                                missed = ({p["pid"] for p in batch_i}
-                                          - {r["pid"] for r in pub_round})
-                                failed_i.update(missed)
-                                if step1.health_low_hit:
-                                    print("    [健康分不足/限额] 本号停止继续"
-                                          "发布图文作品")
-                                    break
-                                if any(r.get("dry_run") for r in (r1 or [])):
-                                    break        # 演练模式不补发
-                                deficit = left - len(pub_i)
-                                if deficit <= 0 or rounds_i >= 3:
-                                    break
-                                print(f"    [补发] 本轮 {len(missed)} 条图文"
-                                      f"没发成，还差 {deficit} 条"
-                                      " → 自动补分商品继续")
-                                more = alloc_products(ledger, deficit,
-                                                      seq=seq,
-                                                      extra_avoid=failed_i)
-                                if not more:
-                                    print("    [补发] 商品池没有可补的商品了")
-                                    break
-                                print(f"    补分商品: "
-                                      f"{[p['pid'] for p in more]}")
-                                batch_i = more
-                            if pub_i:
-                                print(f"    图文发布成功 {len(pub_i)} 条: "
-                                      f"{[(r['pid'], r.get('vid')) for r in pub_i]}")
-                            else:
-                                print("    没有发布成功的图文作品")
-                            raise _StepDone()
+                                  "：与视频同流程，发完照常建千川/暂停/设私密 ===")
+                        def _run_pub(page_, acc_, ledger_, cfg_, batch_):
+                            if is_image:
+                                return step1i.run(page_, acc_, ledger_, cfg_,
+                                                  batch_)
+                            return step1.run(page_, acc_, ledger_, cfg_,
+                                             batch_)
                         # ---- 两阶段流程 ----
                         # 阶段1：抖音全部发布完（给千川授权留同步时间）
                         # 阶段2：按发布顺序逐条 千川建计划→暂停→该作品设私密
@@ -985,7 +966,7 @@ def run_step(step_name, seqs, cfg, pid=None, day=None):
                             while prods_round:
                                 pub2, _qc2, fail2 = _one_by_one_run(
                                     page, acc, ledger, cfg, prods_round,
-                                    pool, flow, seq)
+                                    pool, flow, seq, is_image=is_image)
                                 pub_total.extend(pub2 or [])
                                 qc_total.extend(_qc2 or [])
                                 failed_pids.update(fail2 or [])
@@ -1039,7 +1020,7 @@ def run_step(step_name, seqs, cfg, pid=None, day=None):
                         published, failed_pids, rounds = [], set(), 0
                         while batch:
                             rounds += 1
-                            r1 = step1.run(page, acc, ledger, cfg, batch)
+                            r1 = _run_pub(page, acc, ledger, cfg, batch)
                             pub_round = [r for r in r1
                                          if not r.get("dry_run")]
                             published.extend(pub_round)
@@ -1073,7 +1054,9 @@ def run_step(step_name, seqs, cfg, pid=None, day=None):
                         if not published:
                             print("    没有发布成功的商品，后续环节跳过")
                             continue
-                        qc_products = [p for p in attempted if p["pid"] in pids]
+                        qc_products = [dict(p, _image_post=is_image)
+                                       for p in attempted
+                                       if p["pid"] in pids]
                         qc_ok = None
                         # ---------- 阶段2：按发布顺序逐条 千川建计划→暂停→隐藏 ----------
                         # 抖音先全部发完，千川授权/挂车状态有时间同步；
@@ -1119,16 +1102,16 @@ def run_step(step_name, seqs, cfg, pid=None, day=None):
                                 hide_state["page"] = None
 
                         if flow["auto_qc"]:
-                            # 2026-11-13 用户要求：抖音发布完后等 120 秒
-                            # 再建千川计划（作品同步/挂车生效需要时间，
+                            # 2026-12-24 用户要求：抖音发布完后等 240 秒
+                            # （4 分钟）再建千川计划（作品同步/挂车生效需要时间，
                             # 立刻建会撞「暂无可投商品」「商品不可投」）。
                             # 只在真实发布时等——演练模式没有新作品，白等
                             # 纯浪费时间。分 10 秒一段睡：页面假死时
                             # wait_for_timeout 会抛异常，降级 time.sleep。
                             if (cfg.get("publish") or {}).get("confirm"):
-                                print("    [等待] 抖音发布完成，等 120 秒"
+                                print("    [等待] 抖音发布完成，等 240 秒"
                                       "让作品同步后再建千川计划…")
-                                for _left in range(12, 0, -1):
+                                for _left in range(24, 0, -1):
                                     try:
                                         page.wait_for_timeout(10000)
                                     except Exception:
@@ -1136,7 +1119,7 @@ def run_step(step_name, seqs, cfg, pid=None, day=None):
                                     if _left % 3 == 0 or _left == 1:
                                         print(f"    [等待] 还剩 "
                                               f"{(_left - 1) * 10} 秒")
-                                print("    [等待] 120 秒到，开始建千川计划")
+                                print("    [等待] 240 秒到，开始建千川计划")
                             print("    === 千川：按发布顺序逐条建计划 ==="
                                   "（每条：建计划→该作品设私密）")
                             try:
@@ -1266,7 +1249,9 @@ def run_step(step_name, seqs, cfg, pid=None, day=None):
                                      "dir": d0,
                                      "fx_video": "", "videos": [],
                                      "video_count": 0}
-                            todo.append(p)
+                            todo.append(dict(
+                                p,
+                                _image_post=(r.get("post_type") == "image")))
                         print("    === 千川：补建计划 ===")
                         # 补建也走「建完计划→暂停→把该作品（特效视频）
                         # 设成私密/仅自己可见」，和正式发布流程一致：
@@ -1432,7 +1417,8 @@ def run_step(step_name, seqs, cfg, pid=None, day=None):
                             continue
                         p = {"pid": r["pid"], "dir": d0, "fx_video": "",
                              "videos": [], "video_count": 0}
-                    todo.append(p)
+                    todo.append(dict(
+                        p, _image_post=(r.get("post_type") == "image")))
                 if not todo:
                     continue
                 # 2026-11-25 用户规则：逐条「公开→建→隐藏」循环，不把全部

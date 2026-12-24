@@ -212,7 +212,15 @@ def run(page, account, ledger, cfg, products, pool=None, pause_fn=None,
                 n_ok = _upload_videos(page, vids, fx_ok=False)
                 expect_n = n_ok
             else:
-                fx_ok = _pick_fx_video(page, ledger, pid, title)
+                if p.get("_image_post"):
+                    # 图文作品（/note/）不是视频素材，不能从「我的视频」选：
+                    # 只打开「添加视频」弹窗，上传商品目录的素材视频
+                    page.get_by_text("添加视频", exact=True).first.click(
+                        timeout=T)
+                    page.wait_for_timeout(2500)
+                    fx_ok = False
+                else:
+                    fx_ok = _pick_fx_video(page, ledger, pid, title)
                 n_ok = _upload_videos(page, vids, fx_ok)
                 # 素材数 = 主页视频(选中了才+1) + 上传成功的素材
                 # （提示"尺寸比例不符"的素材是素材本身问题，不算在内）
@@ -3037,7 +3045,8 @@ def _published_vid(ledger, pid):
     """台账里该商品最近一次 step1 发布成功的作品ID"""
     try:
         row = ledger.query(
-            "SELECT detail FROM run_log WHERE step='step1_publish' AND ok=1 "
+            "SELECT detail FROM run_log WHERE "
+            "step IN ('step1_publish','step1_image_publish') AND ok=1 "
             "AND detail LIKE ? ORDER BY id DESC LIMIT 1", (f"%{pid}%",))
         if row:
             m = re.search(r"vid=(\d+)", row[0])
@@ -3051,9 +3060,11 @@ def _qc_title(ledger, cfg, pid, product):
     """千川标题 = 抖音发布时的 标题+话题（≤55字）。
     顺序：台账该商品最近一次 step1 成功记录 > last_publish.json > 现场生成。"""
     # 1) 台账：detail 形如 "pid 已发布 vid=.. 标题=xxx|话题=#a #b"
+    #    （图文作品记录在 step1_image_publish，格式相同，标题后缀"(图文)"）
     try:
         row = ledger.query(
-            "SELECT detail FROM run_log WHERE step='step1_publish' AND ok=1 "
+            "SELECT detail FROM run_log WHERE "
+            "step IN ('step1_publish','step1_image_publish') AND ok=1 "
             "AND detail LIKE ? ORDER BY id DESC LIMIT 1", (f"%{pid}%",))
         if row and "标题=" in row[0]:
             seg = row[0].split("标题=", 1)[1]

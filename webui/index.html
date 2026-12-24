@@ -793,7 +793,7 @@
         <button class="btn b" onclick="imgaiSave()">保存商品图 AI 配置</button>
         <span id="imgai-hint" style="font-size:12px;color:var(--sub);align-self:center"></span>
       </div>
-      <p class="desc" style="margin-top:6px">账号管理里把账号「发布类型」切为「图文」后，白天挂车发布和夜间补发都用这里的 AI 重绘商品图发抖音图文作品（不建千川、不设私密）。按账号分批缓存：每个账号首次发某商品自动生成自己的一套图（<b>多账号发同一商品各用各的图，不会重复</b>），同账号再次发布复用自己那套不重复扣费；<b>夜间补健康分图文每次都强制生成全新一套图并做去重校验（绝不复用白天/历史图，也不会与当夜其他号撞图）</b>，且选品跳过该账号发过的商品、不与当夜其他号撞品。换提示词/模型/张数会自动重新生成。原图保留在商品目录，AI 图存 ai_images/批次号/ 下。</p>
+      <p class="desc" style="margin-top:6px">账号管理里把账号「发布类型」切为「图文」后，白天挂车发布和夜间补发都用这里的 AI 重绘商品图发抖音图文作品（白天图文作品与视频同流程：照常建千川计划、按自动暂停设置暂停、按账号开关设私密；夜间补健康分无购物车作品不建千川）。按账号分批缓存：每个账号首次发某商品自动生成自己的一套图（<b>多账号发同一商品各用各的图，不会重复</b>），同账号再次发布复用自己那套不重复扣费；<b>夜间补健康分图文每次都强制生成全新一套图并做去重校验（绝不复用白天/历史图，也不会与当夜其他号撞图）</b>，且选品跳过该账号发过的商品、不与当夜其他号撞品。换提示词/模型/张数会自动重新生成。原图保留在商品目录，AI 图存 ai_images/批次号/ 下。</p>
     </div>
   </div>
 
@@ -1812,7 +1812,7 @@ async function dmSetAutoHide(seq, on){
 async function dmSetPostType(seq, value){
   const label = value === 'image' ? '图文（AI 商品图）' : '视频（模板视频）';
   const msg = value === 'image'
-    ? `把账号${seq} 的发布类型切换为「图文（AI 商品图）」？\n之后白天挂车发布和夜间补发都用 AI 重绘商品图发图文作品（不建千川、不设私密）。`
+    ? `把账号${seq} 的发布类型切换为「图文（AI 商品图）」？\n之后白天挂车发布和夜间补发都用 AI 重绘商品图发图文作品（白天图文与视频同流程：照常建千川、按设置暂停、按开关设私密；夜间补健康分不建千川）。`
     : `把账号${seq} 的发布类型切换为「视频（模板视频）」？\n之后白天挂车发布和夜间补发都用模板视频剪辑成片发布；\n夜间补健康分只选素材段=真实素材视频的商品（主图兜底动画段不选）。`;
   if(!confirm(msg)) return loadDmAccounts();
   try{
@@ -1877,7 +1877,7 @@ async function loadDmAccounts(){
         ? `<span class="badge" style="cursor:pointer;background:#ffd6d6;color:#b71c1c;font-weight:700" title="已封禁：每天发布任务直接跳过该号，不发布任何作品。点击解封" onclick="event.stopPropagation();dmSetBanned(${a.seq},false)">🚫 是</span>`
         : `<span class="badge w" style="cursor:pointer" title="点击标记为「封禁」：该号每天发布直接跳过、不发布任何作品" onclick="event.stopPropagation();dmSetBanned(${a.seq},true)">否</span>`;
       const pt = a.post_type === 'image'
-        ? `<span class="badge" style="cursor:pointer;background:#e8f0fe;color:#1a56db;font-weight:700" title="发布类型=图文：白天挂车发布/夜间补发都用 AI 商品图发图文作品（不建千川、不设私密）。点击切换为视频" onclick="event.stopPropagation();dmSetPostType(${a.seq},'video')">图文</span>`
+        ? `<span class="badge" style="cursor:pointer;background:#e8f0fe;color:#1a56db;font-weight:700" title="发布类型=图文：白天挂车发布/夜间补发都用 AI 商品图发图文作品（白天与视频同流程：建千川、按自动暂停设置暂停、按开关设私密；夜间补健康分不建千川）。点击切换为视频" onclick="event.stopPropagation();dmSetPostType(${a.seq},'video')">图文</span>`
         : `<span class="badge f" style="cursor:pointer" title="发布类型=视频：模板视频剪辑后发布；夜间补健康分只选素材段=真实素材视频的商品。点击切换为 AI 商品图图文" onclick="event.stopPropagation();dmSetPostType(${a.seq},'image')">视频</span>`;
       const fansCell = (a.fans === null || a.fans === undefined || a.fans === '')
         ? '<span style="color:var(--sub)">-</span>'
