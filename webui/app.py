@@ -1477,7 +1477,6 @@ def dm_accounts_list():
         out.append({"seq": a.get("seq"), "name": a.get("name", ""),
                     "remark": a.get("remark", ""),
                     "realname": a.get("realname", ""),
-                    "one_by_one": bool(a.get("one_by_one")),
                     "health_low": bool(a.get("health_low")),
                     "night_post": bool(m.night_post_enabled(a)),
                     "auto_hide": bool(m.auto_hide(a)),
@@ -1586,16 +1585,15 @@ def dm_login_daily():
 
 
 @app.api_route("/api/dymatrix/account/setflag", methods=["GET", "POST"])
-def dm_account_setflag(seq: int, key: str = "one_by_one", value: int = 0):
+def dm_account_setflag(seq: int, key: str = "", value: int = 0):
     """设置账号级开关：
-    - one_by_one 逐条发布：发一条→建计划→下一条
     - health_low 健康分不足：购物车每天 1 次、每周 3 次
     - banned 封禁：一键发布/补建/演练一律跳过该号，不发布任何作品
     - night_post 夜间补发：每晚 22:00（或企微菜单确认后）补发 1 条无购物车作品
     - auto_hide 发布后设私密：该号抖音作品发布后自动设私密
+    （逐条发布 one_by_one 功能已删除）
     """
-    if key not in ("one_by_one", "health_low", "banned",
-                   "night_post", "auto_hide"):
+    if key not in ("health_low", "banned", "night_post", "auto_hide"):
         raise HTTPException(400, f"未知开关: {key}")
     m, acc = _get_acc(seq)
     acc[key] = bool(value)

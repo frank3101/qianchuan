@@ -93,7 +93,6 @@ def save_accounts(rows):
 
 
 # 账号级开关（存在 accounts.json 的账号记录里）
-FLAG_ONE_BY_ONE = "one_by_one"      # 逐条发布：发一条 → 建计划 → 立刻设私密 → 下一条
 FLAG_HEALTH_LOW = "health_low"      # 健康分不足：购物车每天 1 次、每周 3 次
 FLAG_BANNED = "banned"              # 封禁：发布/补建/演练一律跳过该号（不发布任何作品）
 FLAG_NIGHT_POST = "night_post"      # 夜间补发：每晚 22:00（或企微确认后）补发 1 条，账号级独立开关
@@ -148,11 +147,6 @@ def set_qc_plan_type(seq, value):
         save_accounts(rows)
         return True
     return False
-
-
-def one_by_one(acc):
-    """该账号是否开启「逐条发布 + 即时私密」模式（防作品被判违规扣健康分）。"""
-    return bool((acc or {}).get(FLAG_ONE_BY_ONE))
 
 
 def health_low(acc):
@@ -275,6 +269,10 @@ def ensure_account_flags():
         if a.get(FLAG_HEALTH_MODE) not in (HEALTH_MODE_CARD, HEALTH_MODE_REAL):
             a[FLAG_HEALTH_MODE] = HEALTH_MODE_CARD
             changed = True
+        # 逐条发布功能已删除：清掉账号记录里的遗留字段
+        if "one_by_one" in a:
+            a.pop("one_by_one", None)
+            changed = True
     if changed:
         save_accounts(rows)
     return changed
@@ -352,7 +350,7 @@ def build(root, count, prefix="抖音", launchers=True):
                "auto_hide": bool(old_rec.get(FLAG_AUTO_HIDE, True)),
                "post_type": normalize_post_type(
                    old_rec.get(FLAG_POST_TYPE))}
-        # 保留账号级自定义设置（如 one_by_one 逐条发布模式），
+        # 保留账号级自定义设置（如备注等字段），
         # 否则每次「生成/更新账号」都会把开关冲掉
         for k, v in old_rec.items():
             if k not in rec:

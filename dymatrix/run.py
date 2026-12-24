@@ -332,198 +332,6 @@ def _make_pause_one(pool, acc, ledger, seq):
     return _pause_one
 
 
-class _StepDone(Exception):
-    """该账号流程已提前走完（如逐条发布模式），直接跳到本次运行汇总。"""
-
-
-def _one_by_one_run(page, acc, ledger, cfg, products, pool, flow, seq,
-                    is_image=False):
-    """逐条发布模式（账号管理里按号设置 one_by_one）。
-
-    目的：有些号发完作品没多久就被判违规扣健康分 —— 把作品公开曝光
-    时间压到最短。每条商品：
-      抖音发 1 条（挂购物车；is_image=True 走 AI 商品图图文）→
-      千川轮询等商品可添加 → 建计划 + 传素材 → 暂停（按开关）→
-      立刻把这条作品设私密 → 再发下一条。
-    添加商品时提示「已存在」等无法添加的：跳过上传素材、不建计划，
-    只把作品设私密（step2 的 QcPlanExists / QcCannotAdd 分支处理）。
-
-    返回 (published, qc_results)，口径与两阶段流程一致。
-    """
-    published, qc_all, failed = [], [], []
-    vid_by_pid, hidden_ok = {}, set()
-    hide_state = {"page": None}
-    hide_on = _acc_auto_hide(acc, flow)
-
-    def _cur_page():
-        try:
-            return pool.current_page(acc) or page
-        except Exception:
-            return page
-
-    def _hide_page():
-        """抖音主页专用的独立标签页（与千川页面互不干扰）。
-        缓存复用；页面被浏览器重启带掉时重新开一个。
-        注意：绝不能用 fresh_page——它会关掉旧页（=千川正在用的页面），
-        2026-11-17 实测每次设私密后千川「页面已关闭」→ 重启重试 →
-        重新传素材死循环，就是这个原因。"""
-        hp = hide_state["page"]
-        if hp is not None:
-            try:
-                if not hp.is_closed():
-                    return hp
-            except Exception:
-                pass
-            hide_state["page"] = None
-        hp = pool.new_page(acc)
-        hide_state["page"] = hp
-        return hp
-
-    def _drop_hide_page():
-        """用完/出错时丢弃 hide 页（只关这个独立标签页，千川页面不受影响）"""
-        hp = hide_state["page"]
-        hide_state["page"] = None
-        if hp is not None:
-            try:
-                if not hp.is_closed():
-                    hp.close()
-            except Exception:
-                pass
-
-    def _hide_pid(pid):
-        """把该商品对应的抖音作品设私密（幂等：已隐藏的直接跳过）。
-        失败时重开标签页（必要时重启浏览器）再试一次（2026-11-18 用户
-        要求：报「Target page, context or browser has been closed」这类
-        页面死亡错误时，不要直接放弃等兜底，当场自救重试）；
-        两次都失败仍留给最后兜底隐藏。"""
-        vid = vid_by_pid.get(pid)
-        if not vid or not hide_on or vid in hidden_ok:
-            return
-        vids = [vid]                    # 待设私密的（重试时只剩失败的）
-        for attempt in (1, 2):
-            try:
-                hp = _hide_page()
-                if hp is None:
-                    # 连标签页都开不出来 = 浏览器整个挂了：重启再试
-                    print("    [设私密] 标签页开不出来（浏览器可能已退出），"
-                          "重启浏览器再试…")
-                    try:
-                        hp = pool.restart(acc)
-                    except Exception:
-                        hp = None
-                if hp is not None:
-                    ok_h, fail_h = step3.run(hp, acc, ledger, cfg, vids)
-                    if ok_h:
-                        hidden_ok.update(ok_h)
-                    if not fail_h:
-                        return          # 全部成功
-                    vids = list(fail_h)
-            except Exception as e:
-                print(f"    [设私密异常] {pid}: {str(e)[:120]}")
-                vids = list(vids)
-            if attempt == 1 and vids:
-                print(f"    [设私密重试] {pid}: 第 1 次失败（{len(vids)} 个），"
-                      "重新开浏览器标签页再试一次…")
-                _drop_hide_page()       # 只关独立 hide 页，千川页面不受影响
-        if vids:
-            print(f"    [设私密] {pid}: 重试后仍未成功，留给最后兜底隐藏")
-
-    def _unhide_pid(pid):
-        """把该商品的作品改回公开（逐条模式自救：提前设私密后计划没提交成，
-        千川重建要求作品公开 → 先改回公开，建成后再由 _hide_pid 重新设私密）"""
-        vid = vid_by_pid.get(pid)
-        if not vid or vid not in hidden_ok:
-            return      # 本来就没设成私密（作品还是公开的），无需处理
-        try:
-            hp = _hide_page() or _cur_page()
-            step3.set_public(hp, acc, ledger, vid)
-            hidden_ok.discard(vid)   # 解除「已隐藏」标记：建成后会重新设私密
-        except Exception:
-            _drop_hide_page()
-            raise    # 交给 step2 记台账并停止死等（提示手动改公开）
-
-    total = len(products)
-    dead_streak = 0
-    for idx, p in enumerate(products, 1):
-        pid = p["pid"]
-        print(f"    --- 逐条模式 {idx}/{total}：{pid} ---")
-        try:
-            if is_image:
-                r1 = step1i.run(_cur_page(), acc, ledger, cfg, [p])
-            else:
-                r1 = step1.run(_cur_page(), acc, ledger, cfg, [p])
-        except Exception as e:
-            print(f"    [逐条] 抖音发布异常：{str(e)[:160]}，这条跳过")
-            failed.append(pid)
-            continue
-        if step1.health_low_hit:
-            # 健康分不足（已企微通知）：停止该号后续发布；
-            # 前面已发布的商品在逐条模式里已建完计划，这里直接收尾
-            print("    [健康分不足/限额] 本号停止继续发布"
-                  "（健康分不足或购物车日/周配额已用完）；"
-                  "已发布作品的千川计划已建完")
-            break
-        one = [r for r in (r1 or []) if not r.get("dry_run")]
-        if not one:
-            if r1 and r1[0].get("dry_run"):
-                print("    [逐条] 演练模式：第一条走到就绪即停"
-                      "（不真发、不建计划、不设私密）")
-                break
-            print(f"    [逐条] {pid} 抖音没发出去，跳过千川建计划")
-            failed.append(pid)
-            continue
-        rec = one[0]
-        published.append(rec)
-        vid_by_pid[pid] = rec.get("vid") or ""
-        if not flow.get("auto_qc", True):
-            continue        # 只发抖音不建计划：没有「可添加」这一步，直接下一条
-        try:
-            res = step2.run(
-                _cur_page(), acc, ledger, cfg,
-                [dict(p, _image_post=is_image)], pool=pool,
-                pause_fn=_make_pause_one(pool, acc, ledger, seq)
-                if flow.get("auto_pause", False) else None,
-                after_fn=_hide_pid,
-                hide_on_fail_fn=_hide_pid,   # 计划建不成也隐藏（避免公开违规）
-                ready_wait_sec=600,          # 千川侧授权同步：最多等 10 分钟
-                unhide_fn=_unhide_pid,       # 兼容旧逻辑（不再提前设私密）
-                perm_forever=True)           # 权限未生效就一直等（走完本条才下一条）
-        except Exception as e:
-            ledger.log(seq, "step2_publish_plan", False, str(e)[:200])
-            print(f"    [逐条] 千川建计划异常：{str(e)[:160]}（继续下一条）")
-            # 无论如何建不成计划，作品也要隐藏（避免公开违规）
-            try:
-                _hide_pid(pid)
-            except Exception as e3:
-                print(f"    [逐条] 失败后隐藏作品也失败 {pid}: {str(e3)[:120]}")
-            continue
-        qc_all.extend(res or [])
-        handled = any(r.get("built") or r.get("skip") or r.get("hidden")
-                      for r in (res or []))
-        dead_streak = 0 if handled else dead_streak + 1
-        if dead_streak >= 3:
-            print("    [逐条] 连续 3 条既没建成计划、也没确认隐藏（千川可能未登录"
-                  "或页面不可用），继续跑意义不大，本次逐条流程提前停止；"
-                  "登录千川后可用「补建千川」继续")
-            break
-        print(f"    [逐条] {pid} 处理完成（已发 {len(published)} 条）")
-    if vid_by_pid:
-        left = [pid for pid, v in vid_by_pid.items() if v and v not in hidden_ok]
-        if left:
-            print(f"    [逐条] 还有 {len(left)} 条作品没确认设私密：{left}"
-                  f"（下面统一补一遍）")
-            # 2026-11-24 用户规则：逐条模式本轮发布的作品全部要隐藏
-            # （计划成不成都要藏，避免公开违规）——这里做最后兜底
-            if hide_on:
-                print(f"    === 抖音：兜底隐藏 {len(left)} 条作品 ===")
-                for _p in left:
-                    try:
-                        _hide_pid(_p)
-                    except Exception as eh:
-                        print(f"    [兜底隐藏失败] {_p}: {str(eh)[:120]}")
-    return published, qc_all, failed
-
-
 _STEP_LABEL = {
     "step0_fans": "粉丝采集",
     "step1_publish": "抖音发布",
@@ -952,70 +760,6 @@ def run_step(step_name, seqs, cfg, pid=None, day=None):
                         flow.setdefault("auto_pause", False)
                         flow.setdefault("auto_hide", True)
                         hide_on = _acc_auto_hide(acc, flow)
-                        # ---- 逐条发布模式（账号管理里按号开启）----
-                        # 有些号发完作品没多久就被判违规扣健康分 → 改成一条一条走：
-                        # 发作品 → 等千川可添加 → 建计划 → 传素材 → 标题/主页可见
-                        # → 发布计划 → 暂停计划 → 隐藏作品，再发下一条。
-                        # （2026-11-24 修正：隐藏必须是最后一步；建计划失败也兜底隐藏）
-                        # 千川关了（auto_qc=False）就没有「等商品可添加」这一步，
-                        # 逐条模式无意义，仍走下面的批量流程。
-                        if accounts_mgr.one_by_one(acc) and flow["auto_qc"]:
-                            print("    === 逐条发布模式 ==="
-                                  "（发一条 → 千川等商品可添加 → 建计划"
-                                  " → 传素材 → 标题/主页可见 → 发布计划"
-                                  " → 按设置暂停 → 隐藏作品 → 再发下一条）")
-                            # 失败自动补发：没发满配额就继续补分新商品
-                            # （最多补 3 轮，防止商品池整体异常时死循环）
-                            quota, pub_total, qc_total = left, [], []
-                            failed_pids, rounds = set(), 0
-                            prods_round = products
-                            while prods_round:
-                                pub2, _qc2, fail2 = _one_by_one_run(
-                                    page, acc, ledger, cfg, prods_round,
-                                    pool, flow, seq, is_image=is_image)
-                                pub_total.extend(pub2 or [])
-                                qc_total.extend(_qc2 or [])
-                                failed_pids.update(fail2 or [])
-                                rounds += 1
-                                if step1.health_low_hit:
-                                    print("    [健康分不足] 停止补发分商品"
-                                          "（已发布的计划已逐条建完）")
-                                    break
-                                deficit = quota - len(pub_total)
-                                if deficit <= 0 or rounds >= 3:
-                                    break
-                                print(f"    [补发] 本轮 {len(fail2 or [])} 条没发成"
-                                      f"（无法挂车/异常跳过），还差 {deficit} 条"
-                                      " → 自动补分商品继续")
-                                prods_round = alloc_products(
-                                    ledger, deficit, seq=seq,
-                                    extra_avoid=failed_pids)
-                                if not prods_round:
-                                    print("    [补发] 商品池没有可补的商品了")
-                                    break
-                                print(f"    补分商品: "
-                                      f"{[p['pid'] for p in prods_round]}")
-                            pub2, _qc2 = pub_total, qc_total
-                            if pub2:
-                                sweep_jobs.append(
-                                    {"acc": acc, "seq": seq,
-                                     "qc_sweep": False,
-                                     "auto_hide": hide_on,
-                                     "vids": {r["pid"]: r.get("vid")
-                                              for r in pub_total if r.get("vid")},
-                                     "already": _hidden_vids_since(ledger, seq,
-                                                                   since)})
-                            if not pub2:
-                                print("    没有发布成功的商品，后续环节跳过")
-                            elif flow["auto_pause"]:
-                                print("    === 千川：批量暂停（逐条模式兜底） ===")
-                                try:
-                                    page_p = pool.current_page(acc) or page
-                                except Exception:
-                                    page_p = page
-                                _pause_with_retry(pool, page_p, acc,
-                                                  ledger, seq)
-                            raise _StepDone()
                         # 失败自动补发：挂车失败/异常被跳过的商品不再占名额，
                         # 自动补分新商品直到发满配额（最多补 3 轮）。
                         # 2026-11-24 用户规则：每轮只发新补分的商品，
@@ -1184,7 +928,7 @@ def run_step(step_name, seqs, cfg, pid=None, day=None):
                                                   seq)
                         if hide_on:
                             # 2026-11-24 用户规则：批量模式最终也把本次发布的
-                            # 全部作品设私密（和逐条模式一致，避免公开违规）。
+                            # 全部作品设私密（避免公开违规）。
                             # 单条回调已隐藏过的不重复；之后补建会先把作品
                             # 改回公开（见 qc 分支的 _unhide_vids）。
                             rest = [r["vid"] for r in published
@@ -1363,8 +1107,6 @@ def run_step(step_name, seqs, cfg, pid=None, day=None):
                         # 手动兜底：把这个号千川里所有投放中的计划全部暂停
                         print("    === 千川：批量暂停所有投放中的计划 ===")
                         _pause_with_retry(pool, page, acc, ledger, seq)
-            except _StepDone:
-                pass        # 该账号流程已提前走完（逐条模式），直接去汇总
             except NotImplementedError as e:
                 ledger.update(seq, status="待演示校准", current_step=step_name, error=str(e)[:200])
                 ledger.log(seq, step_name, False, str(e)[:200])
@@ -1395,10 +1137,6 @@ def run_step(step_name, seqs, cfg, pid=None, day=None):
             for job in sweep_jobs:
                 acc_j, seq_j = job["acc"], job["seq"]
                 job["extra_vids"] = []
-                if not job.get("qc_sweep", True):
-                    print(f"    账号{seq_j}: 逐条模式作品已全部隐藏，"
-                          f"补建必撞「商品不可投」，跳过补建检查")
-                    continue
                 rows = pending_qc(ledger, seq_j) if flow_s["auto_qc"] else []
                 if not rows:
                     print(f"    账号{seq_j}: 没有待补建的商品")
@@ -1851,18 +1589,6 @@ def main():
     else:
         print("指定 --account 1 或 1,3,5，或 --all")
         return
-
-    # 发布顺序：批量(非逐条)账号优先，逐条(one_by_one)账号排最后——
-    # 等所有批量号全部发完，再依次发逐条号（公开时间最短优先保批量号）。
-    _m = {int(a.get("seq", 0)): a for a in accs}
-    def _obi(s):
-        a = _m.get(int(s))
-        return bool(accounts_mgr.one_by_one(a)) if a else False
-    if len(seqs) > 1 and any(_obi(s) for s in seqs):
-        batch = [s for s in seqs if not _obi(s)]
-        one = [s for s in seqs if _obi(s)]
-        print(f"[顺序] 批量账号 {batch} 先发，逐条账号 {one} 排最后")
-        seqs = batch + one
 
     if args.cmd == "night-health":
         # 健康分不足账号每晚 22:00 无购物车自动发 1 条（始终真实发布）
