@@ -109,6 +109,20 @@ DEFAULT_CARD = {
     "stagger_max_sec": 180,     # 夜间多账号随机错峰上限（秒），0=不错峰
 }
 
+DEFAULT_REAL = {
+    "declaration": "无需标注",   # 实拍作品自主声明（非 AI 生成画面）
+    "clips_per_video": 3,       # 每条成片拼几段原片
+    "min_clips": 2,             # 池里至少要有几段可用才发
+    "min_sec": 4.0,             # 每段最短截取秒数
+    "max_sec": 7.0,             # 每段最长截取秒数
+    "max_use_per_clip": 1,      # 每段原片全库最多用几次（默认 1 次）
+    "tags_need": 2,             # 最多挂几个主题相关话题
+    "width": 1080,
+    "height": 1920,
+    "fps": 30,
+    "crf": 23,
+}
+
 DEFAULT_SETTINGS = {
     "version": VERSION,
     "paths": dict(DEFAULT_PATHS),
@@ -116,6 +130,7 @@ DEFAULT_SETTINGS = {
     "content": dict(DEFAULT_CONTENT),
     "image_ai": dict(DEFAULT_IMAGE_AI),
     "card": dict(DEFAULT_CARD),
+    "real": dict(DEFAULT_REAL),
 }
 
 # 常见 AI 服务商预设（OpenAI 兼容协议）
@@ -288,6 +303,7 @@ def load_config(cfg_file="config.json"):
     cfg["ai"] = dict(settings.get("ai") or {})
     cfg["image_ai"] = dict(settings.get("image_ai") or DEFAULT_IMAGE_AI)
     cfg["card"] = dict(DEFAULT_CARD, **(settings.get("card") or {}))
+    cfg["real"] = dict(DEFAULT_REAL, **(settings.get("real") or {}))
     cfg["content"] = dict(settings.get("content") or {})
     cfg["settings"] = settings
     cfg["settings_file"] = settings_path()

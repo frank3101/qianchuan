@@ -99,17 +99,18 @@ FLAG_BANNED = "banned"              # 封禁：发布/补建/演练一律跳过�
 FLAG_NIGHT_POST = "night_post"      # 夜间补发：每晚 22:00（或企微确认后）补发 1 条，账号级独立开关
 FLAG_AUTO_HIDE = "auto_hide"        # 发布后设私密：该号抖音作品发布后自动设私密，账号级开关
 FLAG_POST_TYPE = "post_type"        # 发布类型：video=模板视频(视频发布) / image=AI商品图(图文发布)
-FLAG_HEALTH_MODE = "health_mode"    # 补健康分（夜间无购物车）：card=知识卡 / image=AI商品图 / video=素材视频
+FLAG_HEALTH_MODE = "health_mode"    # 补健康分（夜间无购物车）：card=知识卡 / real=自拍素材池 / image=AI商品图 / video=素材视频
 
 POST_TYPE_VIDEO = "video"
 POST_TYPE_IMAGE = "image"
 POST_TYPE_LABELS = {POST_TYPE_VIDEO: "视频", POST_TYPE_IMAGE: "图文"}
 
 HEALTH_MODE_CARD = "card"
+HEALTH_MODE_REAL = "real"
 HEALTH_MODE_IMAGE = "image"
 HEALTH_MODE_VIDEO = "video"
-HEALTH_MODE_LABELS = {HEALTH_MODE_CARD: "知识卡", HEALTH_MODE_IMAGE: "AI图文",
-                      HEALTH_MODE_VIDEO: "视频"}
+HEALTH_MODE_LABELS = {HEALTH_MODE_CARD: "知识卡", HEALTH_MODE_REAL: "实拍",
+                      HEALTH_MODE_IMAGE: "AI图文", HEALTH_MODE_VIDEO: "视频"}
 
 # 千川计划类型（存在 accounts.json 的账号记录里，老账号缺省=全域投放）
 QC_PLAN_QUANYU = "quanyu"
@@ -203,8 +204,12 @@ def post_type_label(acc):
 
 
 def normalize_health_mode(value):
-    """补健康分内容形式：card=知识卡（默认）/ image=AI商品图 / video=素材视频。"""
+    """补健康分内容形式：card=知识卡（默认）/ real=自拍素材池自动剪辑 /
+    image=AI商品图 / video=素材视频。"""
     v = str(value or "").strip().lower()
+    if v in ("real", "shipai", "实拍", "实拍视频", "自拍", "自拍视频",
+             "自拍素材", "实拍素材", "素材池"):
+        return HEALTH_MODE_REAL
     if v in ("image", "img", "ai", "ai图", "图文", "ai图文", "aituwen"):
         return HEALTH_MODE_IMAGE
     if v in ("video", "视频", "素材视频"):

@@ -31,7 +31,9 @@ import steps.step0_fans as step0  # noqa: E402
 import steps.step1_publish as step1  # noqa: E402
 import steps.step1_image_post as step1i  # noqa: E402
 import steps.step1_card_post as step1c  # noqa: E402
+import steps.step1_real_post as step1r  # noqa: E402
 import health_assets  # noqa: E402
+import real_pool  # noqa: E402
 import steps.step2_qianchuan as step2  # noqa: E402
 import steps.step3_hide as step3  # noqa: E402
 
@@ -527,6 +529,7 @@ _STEP_LABEL = {
     "step1_publish": "抖音发布",
     "step1_image_publish": "图文发布",
     "step1_card_publish": "知识卡发布",
+    "step1_real_publish": "实拍发布",
     "step2_publish_plan": "千川建计划",
     "step2_pause_plan": "千川暂停",
     "step3_hide_video": "抖音设私密",
@@ -1584,11 +1587,11 @@ def _night_pick_product(prods, ledger, seq, picked_tonight, ptype):
 
 
 def _night_done_today(ledger, seq):
-    """今天是否已成功发过夜间作品（视频/图文/知识卡都算，容器重启防重）。"""
+    """今天是否已成功发过夜间作品（视频/图文/知识卡/实拍都算，容器重启防重）。"""
     hit = ledger.query(
         "SELECT COUNT(*) FROM run_log WHERE seq=? AND "
-        "step IN ('step1_night_publish','step1_card_publish') AND ok=1 AND "
-        "detail NOT LIKE '[演练]%' AND "
+        "step IN ('step1_night_publish','step1_card_publish','step1_real_publish') "
+        "AND ok=1 AND detail NOT LIKE '[演练]%' AND "
         "date(ts)=date('now','localtime')", (seq,))
     return bool(hit and hit[0])
 
@@ -1614,6 +1617,41 @@ def _night_publish_card(acc, ledger, cfg, pool):
     return r
 
 
+def _night_publish_real(acc, ledger, cfg, pool):
+    """夜间补健康分 · 实拍模式：自拍素材池 → 自动剪辑成片 → 视频发布（不挂车）。"""
+    seq = acc["seq"]
+    root_dir = health_assets.root(cfg)
+    date_str = time.strftime("%Y-%m-%d")
+    month = int(time.strftime("%m"))
+    info = real_pool.ingest(root_dir, cfg)
+    print(f"    实拍素材池: 原片 {info['raw_files']} 个 / 有效 {info['sources_total']} 段 / "
+          f"未用 {info['sources_unused']} 段 / 可用 {info['sources_available']} 段 / "
+          f"已出成片 {info['outputs']} 条")
+    min_k = int(real_pool.real_cfg(cfg).get("min_clips") or 2)
+    if info["sources_available"] < min_k:
+        raise RuntimeError(
+            f"实拍素材池可用素材不足（可用 {info['sources_available']} 段，至少需 {min_k} 段）："
+            "请把自拍原片放进 养号素材/实拍/视频/ 后重试，不重复发")
+    topic = health_assets.pick_topic(root_dir, seq, date_str, month=month)
+    if topic is None:
+        raise RuntimeError("养号主题池没有可用主题（未重复主题用尽或文案重复），不重复发")
+    run_cfg = json.loads(json.dumps(cfg))
+    run_cfg.setdefault("publish", {})["confirm"] = True
+    print(f"    选主题: {topic['id']} 《{topic.get('title')}》"
+          f"（{topic.get('domain')}）→ 自拍素材自动剪辑成片，"
+          f"标题=主题标题，不挂车直接发布")
+    gen = real_pool.generate_video(root_dir, topic, seq, date_str, cfg=cfg, dry=False)
+    print(f"    [实拍剪辑] 版式={gen['variant']['key']} 时长={gen.get('duration')}s "
+          f"素材={[c['name'] for c in (gen.get('plan') or [])]} "
+          f"-> {os.path.basename(gen['out_dir'])}")
+    with pool.session(acc) as page:
+        r = step1r.publish_real(page, acc, ledger, run_cfg, topic, gen,
+                                root_dir=root_dir, date_str=date_str, dry=False)
+    print(f"    [完成] 账号{seq}: 实拍 topic={r.get('topic')} vid={r.get('vid')} "
+          f"版式={r.get('variant')}")
+    return r
+
+
 def run_night_health(seqs, cfg):
     """每晚 22:00 补健康分（无购物车作品）：每个开启「夜间补发」且未封禁的账号各发 1 条。
 
@@ -1621,9 +1659,12 @@ def run_night_health(seqs, cfg):
       - card（默认）：养号知识卡图文（4 张自产排版图，无商品/无购物车/不建千川），
         主题全库唯一、版式 54 组合轮换、图片 sha256 去重、文案相似度查重、
         多账号随机错峰发布；
+      - real：自拍素材池（养号素材/实拍/视频/ 里丢原片）自动剪辑成片发布——
+        多段原片随机拼接/裁剪/镜像/调色 + 主题文字贴片，每段原片默认全库只用
+        一次，成片 sha256 与组合签名双重去重，主题与知识卡共用主题池；
       - image：AI 重绘商品图图文（每次强制全新批次 + sha256 去重）；
       - video：模板拼接真实素材视频段（不用图片兜底动画段）。
-    同一账号当天已成功发过（夜间视频/图文/知识卡）则跳过（容器重启防重）。
+    同一账号当天已成功发过（夜间视频/图文/知识卡/实拍）则跳过（容器重启防重）。
     """
     try:
         accounts_mgr.ensure_account_flags()   # 旧数据一次性补齐账号级开关
@@ -1643,7 +1684,8 @@ def run_night_health(seqs, cfg):
     if not health:
         print("[夜间发布] 没有已开启「夜间补发」的账号")
         return
-    need_products = any(accounts_mgr.health_mode(a) != accounts_mgr.HEALTH_MODE_CARD
+    need_products = any(accounts_mgr.health_mode(a)
+                        in (accounts_mgr.HEALTH_MODE_IMAGE, accounts_mgr.HEALTH_MODE_VIDEO)
                         for a in health)
     prods = scan_products() if need_products else []
     if need_products and not prods:
@@ -1663,8 +1705,9 @@ def run_night_health(seqs, cfg):
             hmode = accounts_mgr.health_mode(acc)
             print(f"=== 夜间补健康分 账号{seq} {acc.get('name', '')} "
                   f"方式={accounts_mgr.HEALTH_MODE_LABELS.get(hmode, hmode)} ===")
-            log_step = ("step1_card_publish" if hmode == accounts_mgr.HEALTH_MODE_CARD
-                        else "step1_night_publish")
+            log_step = {accounts_mgr.HEALTH_MODE_CARD: "step1_card_publish",
+                        accounts_mgr.HEALTH_MODE_REAL: "step1_real_publish",
+                        }.get(hmode, "step1_night_publish")
             try:
                 if _night_done_today(ledger, seq):
                     print(f"    账号{seq} 今天已发过夜间作品，跳过（防重复）")
@@ -1678,6 +1721,11 @@ def run_night_health(seqs, cfg):
                 first = False
                 if hmode == accounts_mgr.HEALTH_MODE_CARD:
                     _night_publish_card(acc, ledger, cfg, pool)
+                    ok_n += 1
+                    _notify_night_result(acc, True)
+                    continue
+                if hmode == accounts_mgr.HEALTH_MODE_REAL:
+                    _night_publish_real(acc, ledger, cfg, pool)
                     ok_n += 1
                     _notify_night_result(acc, True)
                     continue

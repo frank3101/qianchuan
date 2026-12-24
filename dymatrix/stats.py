@@ -24,6 +24,7 @@ STEP_LABEL = {
     "step1_publish": "抖音发布",
     "step1_image_publish": "图文发布",
     "step1_card_publish": "知识卡发布",
+    "step1_real_publish": "实拍发布",
     "step2_publish_plan": "千川建计划",
     "step2_plan": "千川建计划",
     "step2_qianchuan": "千川建计划",

@@ -121,11 +121,14 @@ def _click_decl_label(page, label):
     return label in body
 
 
-def _add_card_declaration(page, cfg):
-    """知识卡自主声明：默认「无需标注」（非 AI 生成图、非营销、非转载）。
+def _add_card_declaration(page, cfg, pref=None):
+    """知识卡/实拍作品自主声明：默认「无需标注」（非 AI 生成、非营销、非转载）。
+    pref 可显式指定首选声明（实拍走 cfg.real.declaration）。
     首选声明项不存在时依次回退到「个人观点」等；页面不再强制选择则放行。
     返回实际选中的声明名（或 ""）。"""
-    pref = str((cfg.get("card") or {}).get("declaration") or "无需标注").strip() or "无需标注"
+    if pref is None:
+        pref = (cfg.get("card") or {}).get("declaration") or "无需标注"
+    pref = str(pref).strip() or "无需标注"
     try:
         body = page.inner_text("body")
     except Exception:

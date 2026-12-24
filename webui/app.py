@@ -1626,6 +1626,7 @@ def dm_account_post_type(seq: int, value: str = "video"):
 def dm_account_health_mode(seq: int, value: str = "card"):
     """设置账号夜间补健康分内容形式：
     - card=知识卡（默认，养号素材库自产排版图，无商品/无购物车/不建千川）
+    - real=自拍素材池（实拍/视频/ 原片自动剪辑成片，原片默认全库只用一次 + sha256 去重）
     - image=AI 商品图图文（每次全新批次 + sha256 去重）
     - video=素材视频（限素材段=真实素材视频剪辑的商品）"""
     m, acc = _get_acc(seq)
@@ -1638,11 +1639,29 @@ def dm_account_health_mode(seq: int, value: str = "card"):
 
 @app.get("/api/dymatrix/health-assets")
 def dm_health_assets():
-    """养号素材库（知识卡）概况：主题总数/已用/剩余、各领域进度。"""
+    """养号素材库概况：知识卡主题池（总数/已用/剩余/领域）+ 自拍素材池
+    （原片数/可用段数/可生成条数/成片数）。"""
     sys.path.insert(0, DM_DIR)
     import app_settings
     import health_assets
-    return health_assets.summary(app_settings.load_config())
+    import real_pool
+    cfg = app_settings.load_config()
+    out = health_assets.summary(cfg)
+    try:
+        out["real"] = real_pool.summary(cfg=cfg)
+    except Exception as e:
+        out["real"] = {"error": str(e)[:200]}
+    return out
+
+
+@app.post("/api/dymatrix/real-pool/ingest")
+def dm_real_pool_ingest():
+    """重新扫描 养号素材/实拍/视频/ 里的新原片入库，返回素材池概况。"""
+    sys.path.insert(0, DM_DIR)
+    import app_settings
+    import real_pool
+    info = real_pool.ingest(cfg=app_settings.load_config())
+    return {"ok": True, "real": info}
 
 
 @app.api_route("/api/dymatrix/account/plan-type", methods=["GET", "POST"])
