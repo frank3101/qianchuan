@@ -136,7 +136,10 @@ def validate_topic(raw, existing):
     for pg in pages_raw[:3]:
         if not isinstance(pg, dict):
             return None, "正文页格式不对"
-        pt, pb = _clean(pg.get("title")), _clean(pg.get("body"))
+        pt = re.sub(r"^\s*\d+\s*[\.、)）]\s*", "", _clean(pg.get("title")))
+        pb = re.sub(r"^\s*\d+\s*[\.、)）]\s*", "", _clean(pg.get("body")))
+        if pt in ("小标题", "标题", "正文", "内容", "页面标题", "页面", "文本"):
+            return None, f"小标题像是占位词: {pt}"
         if not (2 <= len(pt) <= 10):
             return None, f"小标题长度不合规: {pt[:12]}"
         if not (10 <= len(pb) <= 90):
