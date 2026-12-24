@@ -191,7 +191,7 @@ def ensure_ai_images(cfg, prod_dir, pid, count=None, prompt=None,
     if ia.get("enabled") is False:
         raise RuntimeError("商品图 AI 未启用（设置 → 商品图 AI）")
     try:
-        n = int(count if count is not None else ia.get("gen_count", 3))
+        n = int(count if count is not None else ia.get("gen_count", 4))
     except Exception:
         n = 3
     n = max(1, min(9, n))

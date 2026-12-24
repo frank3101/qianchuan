@@ -775,7 +775,7 @@
         <span class="pill">API 地址 <input type="text" id="imgai-base" placeholder="https://api.agnes-ai.cn/v1" style="width:250px"></span>
         <span class="pill">模型 <input type="text" id="imgai-model" placeholder="agnes-image-2.5-flash" style="width:190px"></span>
         <span class="pill">尺寸 <input type="text" id="imgai-size" placeholder="1080x1920" style="width:100px"></span>
-        <span class="pill">每个商品生成 <input type="number" id="imgai-count" min="1" max="9" value="3" style="width:64px"> 张</span>
+        <span class="pill">每个商品生成 <input type="number" id="imgai-count" min="1" max="9" value="4" style="width:64px"> 张</span>
       </div>
       <div class="pillrow" style="margin-top:8px">
         <span class="pill" style="flex:1">API Key 池（可多行/逗号分隔，轮询使用；留空=沿用已存，输入框不回显）<textarea id="imgai-keys" rows="2" placeholder="每行一个 Key（429 自动冷却换下一个）" style="width:100%;min-width:280px"></textarea></span>
@@ -2297,7 +2297,7 @@ async function loadImageAi(){
     $('imgai-base').value = r.api_base || '';
     $('imgai-model').value = r.model || '';
     $('imgai-size').value = r.size || '';
-    $('imgai-count').value = r.gen_count || 3;
+    $('imgai-count').value = r.gen_count || 4;
     $('imgai-prompt').value = r.prompt || '';
     $('imgai-retries').value = (r.max_retries !== undefined ? r.max_retries : 4);
     $('imgai-concurrency').value = (r.concurrency !== undefined ? r.concurrency : 2);
@@ -2316,7 +2316,7 @@ async function imgaiSave(){
     api_keys: $('imgai-keys').value.trim(),
     model: $('imgai-model').value.trim(),
     size: $('imgai-size').value.trim(),
-    gen_count: +$('imgai-count').value || 3,
+    gen_count: +$('imgai-count').value || 4,
     prompt: $('imgai-prompt').value.trim(),
     max_retries: +$('imgai-retries').value || 0,
     concurrency: +$('imgai-concurrency').value || 2,

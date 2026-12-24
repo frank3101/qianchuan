@@ -1037,7 +1037,7 @@ _IMAGE_AI_DEFAULT = {
     "api_keys": "",
     "model": "agnes-image-2.5-flash",
     "size": "1080x1920",
-    "gen_count": 3,
+    "gen_count": 4,
     "prompt": "",
     "max_retries": 4,
     "concurrency": 2,

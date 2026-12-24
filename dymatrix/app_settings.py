@@ -95,7 +95,7 @@ DEFAULT_IMAGE_AI = {
     "api_keys": "",          # 可多行/逗号分隔，多密钥轮询池
     "model": "agnes-image-2.5-flash",
     "size": "1080x1920",     # 抖音图文推荐 9:16 竖版；也可写 1024x1024/2K 等
-    "gen_count": 3,          # 每个商品生成几张 AI 图（发布时全部上传）
+    "gen_count": 4,          # 每个商品生成几张 AI 图（发布时全部上传，图文共 4 张）
     "prompt": "",            # 留空用内置电商换场景/换角度/换光线模板
     "max_retries": 4,
     "concurrency": 2,
