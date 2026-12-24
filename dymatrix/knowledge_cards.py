@@ -222,7 +222,8 @@ def _motif(img: Image.Image, theme: dict, cover: bool, cv: int = 0):
                       outline=_rgba(acc, 55), width=2)
             d.ellipse([cx - 14, cy - r - 82, cx + 14, cy - r - 54], fill=_rgba(acc, 200))
         elif kind == "dot":
-            d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=_rgba(acc2, 46 if cv != 2 else 70))
+            dot_a = 30 if cv == 1 else (70 if cv == 2 else 46)
+            d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=_rgba(acc2, dot_a))
             d.ellipse([cx - r + 70, cy - r + 70, cx + r - 70, cy + r - 70],
                       outline=_rgba(acc, 90), width=3)
             d.ellipse([cx + r - 40, cy + r - 120, cx + r + 20, cy + r - 60], fill=_rgba(acc, 150))
