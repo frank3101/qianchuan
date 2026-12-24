@@ -96,11 +96,23 @@ def validate_topic(raw, existing):
     cover = raw.get("cover")
     if isinstance(cover, str):
         cover = [cover]
-    if not isinstance(cover, list) or not (1 <= len(cover) <= 2):
+    if not isinstance(cover, list):
         return None, "封面行数不对"
-    cover = [_clean(x) for x in cover]
-    if any(not (2 <= len(x) <= 8) for x in cover):
-        return None, f"封面每行需 2~8 字: {cover}"
+    parts = []
+    for x in cover:
+        x = _clean(x)
+        if not x:
+            continue
+        # 一行里塞了两句（带逗号且超长）→ 拆成两行
+        if len(x) > 9 and re.search(r"[，,、；;]", x):
+            parts.extend([y for y in re.split(r"[，,、；;]", x) if y])
+        else:
+            parts.append(x)
+    lines = [_clean(y) for y in parts if _clean(y)]
+    lines = lines[:2]  # 超 2 行取前 2 行
+    if not lines or any(not (2 <= len(x) <= 9) for x in lines):
+        return None, f"封面每行需 2~9 字: {lines or cover}"
+    cover = lines
     sub = _clean(raw.get("sub"))
     if not (2 <= len(sub) <= 26):
         return None, f"副标题长度不合规({len(sub)})"
@@ -114,8 +126,9 @@ def validate_topic(raw, existing):
         c = _clean(x)
         if c and c not in seeds:
             seeds.append(c)
-    if not (2 <= len(seeds) <= 3) or any(not (2 <= len(s) <= 6) for s in seeds):
-        return None, f"话题词需 2~3 个且每个 2~6 字: {seeds}"
+    if not (2 <= len(seeds) <= 4) or any(not (2 <= len(s) <= 8) for s in seeds):
+        return None, f"话题词需 2~4 个且每个 2~8 字: {seeds}"
+    seeds = seeds[:3]
     pages_raw = raw.get("pages")
     if not isinstance(pages_raw, list) or len(pages_raw) < 3:
         return None, "正文页不足 3 页"
@@ -210,18 +223,69 @@ def _call_ai(ai, prompt, timeout=60):
     raise RuntimeError("AI 主题生成失败：" + last)
 
 
+def _salvage_objects(text):
+    """数组 JSON 解析失败时的兜底：从文本里逐个抠出能解析的 {...} 对象。"""
+    out = []
+    s = str(text or "")
+    i = 0
+    n = len(s)
+    while i < n:
+        if s[i] != "{":
+            i += 1
+            continue
+        depth, j, in_str, esc = 0, i, False, False
+        while j < n:
+            c = s[j]
+            if in_str:
+                if esc:
+                    esc = False
+                elif c == "\\":
+                    esc = True
+                elif c == '"':
+                    in_str = False
+            else:
+                if c == '"':
+                    in_str = True
+                elif c == "{":
+                    depth += 1
+                elif c == "}":
+                    depth -= 1
+                    if depth == 0:
+                        break
+            j += 1
+        if j >= n:
+            break
+        chunk = s[i:j + 1]
+        chunk = re.sub(r",\s*([}\]])", r"\1", chunk)   # 去尾逗号
+        try:
+            obj = json.loads(chunk)
+            if isinstance(obj, dict):
+                out.append(obj)
+        except Exception:
+            pass
+        i = j + 1
+    return out
+
+
 def _extract_topics(text):
-    """从模型输出提取 JSON 数组（容错 markdown 代码块 / 外层对象）。"""
+    """从模型输出提取 JSON 数组（容错 markdown 代码块 / 外层对象 / 坏数组逐个抢救）。"""
     t = str(text or "").strip()
     t = re.sub(r"^```(?:json)?\s*", "", t, flags=re.I)
     t = re.sub(r"\s*```$", "", t)
+    d = None
     try:
         d = json.loads(t)
     except Exception:
         i, j = t.find("["), t.rfind("]")
-        if i < 0 or j <= i:
-            raise RuntimeError("模型返回不是合法 JSON 数组")
-        d = json.loads(t[i:j + 1])
+        if i >= 0 and j > i:
+            try:
+                d = json.loads(re.sub(r",\s*([}\]])", r"\1", t[i:j + 1]))
+            except Exception:
+                d = None
+        if d is None:
+            d = _salvage_objects(t)
+            if not d:
+                raise RuntimeError("模型返回不是合法 JSON 数组")
     if isinstance(d, dict):
         d = d.get("topics") or d.get("data") or []
     if not isinstance(d, list):
@@ -233,14 +297,14 @@ def _build_prompt(n, existing):
     titles = "、".join(f"{t.get('title')}（{t.get('domain')}）" for t in existing)
     return f"""你是生活类图文/短视频选题编辑。请原创 {n} 个全新的生活小常识主题，内容要实用、具体、没有争议。
 
-只输出一个 JSON 数组，不要解释、不要 markdown 代码块，每个元素格式：
+只输出一个严格合法的 JSON 数组（不要解释、不要 markdown 代码块、不要尾逗号），每个元素格式：
 [{{"id":"英文小写下划线标识","domain":"领域","tag":"封面胶囊标签","title":"作品标题","cover":["封面第一行","封面第二行"],"sub":"封面副标题","seeds":["话题词1","话题词2"],"pages":[{{"title":"小标题","body":"正文"}}, {{"title":"小标题","body":"正文"}}, {{"title":"小标题","body":"正文"}}]}}]
 
-硬性要求：
+硬性要求（逐条照做，违反任何一条该主题作废）：
 1. domain 只能从这些里选：{('、'.join(ALLOWED_DOMAINS))}；{n} 个主题尽量分散在不同领域，不要全挤在一个领域。
-2. title 7~14 个字（最多 20 字）；cover 固定 2 行、每行 2~8 个字；sub 8~26 个字；tag 4~14 个字。
+2. title 7~14 个字（最多 20 字）；cover 固定 2 行，每行 4~8 个汉字（含标点每行不超过 9 个字符，千万不要写长句）；sub 8~26 个字；tag 4~14 个字。
 3. seeds 给 2~3 个 2~6 字的中文话题词，不带 # 号、不带营销词。
-4. pages 固定 3 页，每页 title 3~10 个字、body 25~70 个字；内容必须具体可执行（步骤、顺序、时间、数量、判断方法），有生活经验感，不要空话套话和「多喝热水」这类老生常谈。
+4. pages 固定 3 页，每页 title 3~10 个字、body 30~65 个字（少于 20 字作废）；内容必须具体可执行（步骤、顺序、时间、数量、判断方法），有生活经验感，不要空话套话和「多喝热水」这类老生常谈。
 5. 禁止医疗用药/疾病、偏方、理财投资借贷、政策新闻、商品品牌、促销词、绝对化用语（100%、绝对、最好、最强、万能等）、emoji、引号、书名号和感叹号堆叠。
 6. 不要与下列已有主题重复或换汤不换药（同一件事换个说法也不行）：
 {titles}
