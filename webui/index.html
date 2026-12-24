@@ -1887,11 +1887,9 @@ async function loadDmAccounts(){
       const pt = a.post_type === 'image'
         ? `<span class="badge" style="cursor:pointer;background:#e8f0fe;color:#1a56db;font-weight:700" title="发布类型=图文：白天挂车发布用 AI 商品图发图文作品（与视频同流程：建千川、按自动暂停设置暂停、按开关设私密）。点击切换为视频" onclick="event.stopPropagation();dmSetPostType(${a.seq},'video')">图文</span>`
         : `<span class="badge f" style="cursor:pointer" title="发布类型=视频：白天挂车发布用模板视频剪辑成片。点击切换为 AI 商品图图文" onclick="event.stopPropagation();dmSetPostType(${a.seq},'image')">视频</span>`;
-      const hm = `<select onclick="event.stopPropagation()" onchange="dmSetHealthMode(${a.seq},this.value)" title="夜间补健康分（无购物车作品）内容形式：知识卡=养号素材库自产排版图（默认）；实拍=自拍素材池（原片自动剪辑成片）；AI图文=AI商品图；视频=素材视频" style="width:100%;padding:4px 6px;border:1px solid var(--line);border-radius:6px;background:var(--bg,#fff);color:var(--tx)">
+      const hm = `<select onclick="event.stopPropagation()" onchange="dmSetHealthMode(${a.seq},this.value)" title="夜间补健康分（无购物车作品）内容形式：知识卡=养号素材库自产排版图（默认）；实拍=自拍素材池原片自动剪辑成片。旧版商品视频模板/AI商品图补健康分已停用" style="width:100%;padding:4px 6px;border:1px solid var(--line);border-radius:6px;background:var(--bg,#fff);color:var(--tx)">
           <option value="card" ${a.health_mode==='card'||!a.health_mode?'selected':''}>知识卡</option>
           <option value="real" ${a.health_mode==='real'?'selected':''}>实拍</option>
-          <option value="image" ${a.health_mode==='image'?'selected':''}>AI图文</option>
-          <option value="video" ${a.health_mode==='video'?'selected':''}>视频</option>
         </select>`;
       const fansCell = (a.fans === null || a.fans === undefined || a.fans === '')
         ? '<span style="color:var(--sub)">-</span>'

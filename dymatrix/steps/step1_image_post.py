@@ -372,11 +372,9 @@ def run(page, account, ledger, cfg, products, skip_cart=False):
 
 
 def publish_night(page, account, ledger, cfg, product, title=None):
-    """夜间/补健康分用图文作品：全新 AI 商品图（永不复用历史图，去重校验）
-    + 标题=当天日期 + 不挂购物车直接发布。"""
-    title = title or time.strftime("%Y-%m-%d")
-    print(f"    [夜间图文] 全新 AI 商品图 + 标题「{title}」+ 不挂购物车 + 直接发布")
-    return _publish_one(page, account, ledger, cfg, product,
-                        skip_cart=True, title_override=title,
-                        log_step="step1_night_publish", save_last=False,
-                        night_ai=True)
+    """【已停用】夜间补健康分旧「AI 商品图图文」发布入口。
+
+    补健康分已改为只用养号素材库的内容（知识卡 / 自拍实拍），
+    保留函数只为避免旧代码 import 报错，任何调用都直接拒绝。
+    """
+    raise RuntimeError("补健康分已停用旧的 AI 商品图方式（publish_night），请使用知识卡或实拍")

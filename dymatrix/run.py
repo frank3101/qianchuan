@@ -1556,36 +1556,6 @@ def _notify_night_result(account, ok):
         print(f"    [企微] 夜间发布通知推送失败: {e}")
 
 
-def _night_pick_product(prods, ledger, seq, picked_tonight, ptype):
-    """夜间补健康分选品（绝不重复）：
-      - 跳过该账号历史上发过的商品（白天视频/图文 + 夜间）→ 同账号不重发；
-      - 跳过今晚其他账号已选过的商品 → 同夜多账号不撞品；
-      - 优先全库从没被任何账号发过的商品，不够才放宽（仍保证本号没发过/今晚没选过）；
-      - 图文号必须有商品主图（要 AI 重绘）；视频号素材段必须是真实素材视频
-        （绝不用主图兜底动画段——用图片段补健康分仍会被扣分）。
-    返回商品 dict，没有可用返回 None。"""
-    import tpl_fx
-    import agnes_img
-    used_acc = ledger.used_pids(seq)
-    pub_map = ledger.published_map()
-    pool = []
-    for p in prods:
-        pid = p["pid"]
-        if pid in used_acc or pid in picked_tonight:
-            continue
-        if ptype == accounts_mgr.POST_TYPE_IMAGE:
-            if not agnes_img.find_main_image(p["dir"], pid):
-                continue
-        else:
-            if not tpl_fx.has_video_material(p["dir"], pid):
-                continue
-        pool.append(p)
-    if not pool:
-        return None
-    fresh_pool = [p for p in pool if not pub_map.get(p["pid"])]
-    return random.choice(fresh_pool or pool)
-
-
 def _night_done_today(ledger, seq):
     """今天是否已成功发过夜间作品（视频/图文/知识卡/实拍都算，容器重启防重）。"""
     hit = ledger.query(
@@ -1655,15 +1625,15 @@ def _night_publish_real(acc, ledger, cfg, pool):
 def run_night_health(seqs, cfg):
     """每晚 22:00 补健康分（无购物车作品）：每个开启「夜间补发」且未封禁的账号各发 1 条。
 
-    按账号「补健康分」形式（health_mode）分流：
+    按账号「补健康分」形式（health_mode）分流，只有两种：
       - card（默认）：养号知识卡图文（4 张自产排版图，无商品/无购物车/不建千川），
         主题全库唯一、版式 54 组合轮换、图片 sha256 去重、文案相似度查重、
         多账号随机错峰发布；
       - real：自拍素材池（养号素材/实拍/视频/ 里丢原片）自动剪辑成片发布——
         多段原片随机拼接/裁剪/镜像/调色 + 主题文字贴片，每段原片默认全库只用
-        一次，成片 sha256 与组合签名双重去重，主题与知识卡共用主题池；
-      - image：AI 重绘商品图图文（每次强制全新批次 + sha256 去重）；
-      - video：模板拼接真实素材视频段（不用图片兜底动画段）。
+        一次，成片 sha256 与组合签名双重去重，主题与知识卡共用主题池。
+    旧版商品型（image=AI商品图 / video=素材视频模板拼接）已停用：
+    既不再进这里的分支，normalize_health_mode 也会把旧值统一回退为 card。
     同一账号当天已成功发过（夜间视频/图文/知识卡/实拍）则跳过（容器重启防重）。
     """
     try:
@@ -1684,19 +1654,10 @@ def run_night_health(seqs, cfg):
     if not health:
         print("[夜间发布] 没有已开启「夜间补发」的账号")
         return
-    need_products = any(accounts_mgr.health_mode(a)
-                        in (accounts_mgr.HEALTH_MODE_IMAGE, accounts_mgr.HEALTH_MODE_VIDEO)
-                        for a in health)
-    prods = scan_products() if need_products else []
-    if need_products and not prods:
-        print("[夜间发布] 素材库没有可用商品（商品目录需含 视频-x.mp4）")
-        return
     ledger = Ledger(cfg)
     ledger.sync_accounts(accs)
-    title = time.strftime("%Y-%m-%d")
     pool = BrowserPool(cfg)
     ok_n = 0
-    picked_tonight = set()   # 今晚已经选过的商品ID（多账号不撞品）
     stagger_max = int(((cfg.get("card") or {}).get("stagger_max_sec", 180)) or 0)
     try:
         first = True
@@ -1705,9 +1666,8 @@ def run_night_health(seqs, cfg):
             hmode = accounts_mgr.health_mode(acc)
             print(f"=== 夜间补健康分 账号{seq} {acc.get('name', '')} "
                   f"方式={accounts_mgr.HEALTH_MODE_LABELS.get(hmode, hmode)} ===")
-            log_step = {accounts_mgr.HEALTH_MODE_CARD: "step1_card_publish",
-                        accounts_mgr.HEALTH_MODE_REAL: "step1_real_publish",
-                        }.get(hmode, "step1_night_publish")
+            log_step = ("step1_real_publish" if hmode == accounts_mgr.HEALTH_MODE_REAL
+                        else "step1_card_publish")
             try:
                 if _night_done_today(ledger, seq):
                     print(f"    账号{seq} 今天已发过夜间作品，跳过（防重复）")
@@ -1719,43 +1679,10 @@ def run_night_health(seqs, cfg):
                         print(f"    [错峰] 随机等待 {wait} 秒后发布…")
                         time.sleep(wait)
                 first = False
-                if hmode == accounts_mgr.HEALTH_MODE_CARD:
-                    _night_publish_card(acc, ledger, cfg, pool)
-                    ok_n += 1
-                    _notify_night_result(acc, True)
-                    continue
                 if hmode == accounts_mgr.HEALTH_MODE_REAL:
                     _night_publish_real(acc, ledger, cfg, pool)
-                    ok_n += 1
-                    _notify_night_result(acc, True)
-                    continue
-                # ---- 商品型（image=AI 商品图 / video=素材视频） ----
-                run_cfg = json.loads(json.dumps(cfg))
-                run_cfg.setdefault("publish", {})["confirm"] = True
-                ptype = (accounts_mgr.POST_TYPE_IMAGE
-                         if hmode == accounts_mgr.HEALTH_MODE_IMAGE
-                         else accounts_mgr.POST_TYPE_VIDEO)
-                p = _night_pick_product(prods, ledger, seq, picked_tonight, ptype)
-                if p is None:
-                    raise RuntimeError(
-                        "没有可用的未重复商品：夜间补健康分不重复发布"
-                        + ("（视频号还需「素材段=真实素材视频剪辑」）"
-                           if ptype != accounts_mgr.POST_TYPE_IMAGE
-                           else "（图文号商品需有主图）"))
-                picked_tonight.add(p["pid"])
-                if ptype == accounts_mgr.POST_TYPE_IMAGE:
-                    print(f"    选品: {p['pid']}（图文：全新 AI 商品图，"
-                          f"标题={title}，不挂购物车直接发布）")
-                    with pool.session(acc) as page:
-                        r = step1i.publish_night(page, acc, ledger, run_cfg,
-                                                 p, title=title)
                 else:
-                    print(f"    选品: {p['pid']}（视频：模板拼接，"
-                          f"标题={title}，不挂购物车直接发布）")
-                    with pool.session(acc) as page:
-                        r = step1.publish_night(page, acc, ledger, run_cfg, p,
-                                                title=title)
-                print(f"    [完成] 账号{seq}: {r}")
+                    _night_publish_card(acc, ledger, cfg, pool)
                 ok_n += 1
                 _notify_night_result(acc, True)
             except Exception as e:

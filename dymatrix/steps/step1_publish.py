@@ -844,18 +844,12 @@ def _publish_one(page, account, ledger, cfg, product, used_vids=None,
 
 
 def publish_night(page, account, ledger, cfg, product, title=None):
-    """夜间健康分不足账号专用：模板现拼 1 条，标题=当天日期，不挂购物车直接发布。
+    """【已停用】夜间补健康分旧「商品素材视频模板拼接」发布入口。
 
-    日志用独立的 step1_night_publish：
-      - 不计入健康分账号购物车日/周配额（不是 step1_publish）；
-      - 不进「待补建千川」清单（无购物车不建计划）；
-      - 不算每日发布条数，不影响白天正常发布。
+    补健康分已改为只用养号素材库的内容（知识卡 / 自拍实拍），
+    保留函数只为避免旧代码 import 报错，任何调用都直接拒绝。
     """
-    title = title or datetime.date.today().strftime("%Y-%m-%d")
-    print(f"    [夜间发布] 模板拼接 + 标题「{title}」+ 不挂购物车 + 直接发布")
-    return _publish_one(page, account, ledger, cfg, product,
-                        skip_cart=True, title_override=title,
-                        log_step="step1_night_publish", save_last=False)
+    raise RuntimeError("补健康分已停用旧的视频模板发布方式（publish_night），请使用知识卡或实拍")
 
 
 def _save_last(seq, pid, desc, tags, vid):

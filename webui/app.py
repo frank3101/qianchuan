@@ -1624,11 +1624,10 @@ def dm_account_post_type(seq: int, value: str = "video"):
 
 @app.api_route("/api/dymatrix/account/health-mode", methods=["GET", "POST"])
 def dm_account_health_mode(seq: int, value: str = "card"):
-    """设置账号夜间补健康分内容形式：
+    """设置账号夜间补健康分内容形式（只支持养号素材库两种）：
     - card=知识卡（默认，养号素材库自产排版图，无商品/无购物车/不建千川）
     - real=自拍素材池（实拍/视频/ 原片自动剪辑成片，原片默认全库只用一次 + sha256 去重）
-    - image=AI 商品图图文（每次全新批次 + sha256 去重）
-    - video=素材视频（限素材段=真实素材视频剪辑的商品）"""
+    旧的 image（AI 商品图）/ video（素材视频模板拼接）已停用，传入会回退为 card。"""
     m, acc = _get_acc(seq)
     hm = m.normalize_health_mode(value)
     if not m.set_health_mode(seq, hm):
