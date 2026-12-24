@@ -159,12 +159,12 @@ class Ledger:
             return 0
 
     def published_today(self, seq):
-        """今天该号通过软件真实发布的抖音作品数（不含演练）"""
+        """今天该号通过软件真实发布的抖音作品数（视频+图文，不含演练）"""
         try:
             with self.conn() as c:
                 rows = [r[0] or "" for r in c.execute(
                     "SELECT detail FROM run_log WHERE seq=? AND "
-                    "step='step1_publish' AND ok=1 AND "
+                    "step IN ('step1_publish','step1_image_publish') AND ok=1 AND "
                     "date(ts)=date('now','localtime')", (seq,))]
         except Exception:
             return 0
@@ -189,7 +189,7 @@ class Ledger:
             with self.conn() as c:
                 rows = [r[0] or "" for r in c.execute(
                     "SELECT detail FROM run_log WHERE seq=? AND "
-                    "step='step1_publish' AND ok=1 " + where,
+                    "step IN ('step1_publish','step1_image_publish') AND ok=1 " + where,
                     (seq, *params))]
         except Exception:
             return 0
@@ -264,7 +264,8 @@ class Ledger:
             with self.conn() as c:
                 for (detail,) in c.execute(
                         "SELECT detail FROM run_log WHERE seq=? AND "
-                        "step='step1_publish' AND ok=1", (seq,)):
+                        "step IN ('step1_publish','step1_image_publish') AND ok=1",
+                        (seq,)):
                     detail = detail or ""
                     if detail.startswith("[演练]"):
                         continue
@@ -282,7 +283,8 @@ class Ledger:
             with self.conn() as c:
                 for seq, detail in c.execute(
                         "SELECT seq, detail FROM run_log WHERE "
-                        "step='step1_publish' AND ok=1 ORDER BY id"):
+                        "step IN ('step1_publish','step1_image_publish') "
+                        "AND ok=1 ORDER BY id"):
                     detail = detail or ""
                     if detail.startswith("[演练]"):
                         continue

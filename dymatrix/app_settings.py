@@ -88,11 +88,26 @@ DEFAULT_CONTENT = {
     "copy_per_product": 2,   # 批量生成时每个商品备几条文案
 }
 
+# 商品图 AI（Agnes 图生图）：图文作品发布时用 AI 重绘的商品图
+DEFAULT_IMAGE_AI = {
+    "enabled": True,
+    "api_base": "https://apihub.agnes-ai.cn/v1",
+    "api_keys": "",          # 可多行/逗号分隔，多密钥轮询池
+    "model": "agnes-image-2.5-flash",
+    "size": "1080x1920",     # 抖音图文推荐 9:16 竖版；也可写 1024x1024/2K 等
+    "gen_count": 3,          # 每个商品生成几张 AI 图（发布时全部上传）
+    "prompt": "",            # 留空用内置电商换场景/换角度/换光线模板
+    "max_retries": 4,
+    "concurrency": 2,
+    "timeout": 180,
+}
+
 DEFAULT_SETTINGS = {
     "version": VERSION,
     "paths": dict(DEFAULT_PATHS),
     "ai": dict(DEFAULT_AI),
     "content": dict(DEFAULT_CONTENT),
+    "image_ai": dict(DEFAULT_IMAGE_AI),
 }
 
 # 常见 AI 服务商预设（OpenAI 兼容协议）
@@ -262,6 +277,7 @@ def load_config(cfg_file="config.json"):
 
     # 文案/AI：settings 为主
     cfg["ai"] = dict(settings.get("ai") or {})
+    cfg["image_ai"] = dict(settings.get("image_ai") or DEFAULT_IMAGE_AI)
     cfg["content"] = dict(settings.get("content") or {})
     cfg["settings"] = settings
     cfg["settings_file"] = settings_path()

@@ -29,6 +29,7 @@ from browser import BrowserPool, human_pause  # noqa: E402
 from ledger import Ledger  # noqa: E402
 import steps.step0_fans as step0  # noqa: E402
 import steps.step1_publish as step1  # noqa: E402
+import steps.step1_image_post as step1i  # noqa: E402
 import steps.step2_qianchuan as step2  # noqa: E402
 import steps.step3_hide as step3  # noqa: E402
 
@@ -512,6 +513,7 @@ def _one_by_one_run(page, acc, ledger, cfg, products, pool, flow, seq):
 _STEP_LABEL = {
     "step0_fans": "粉丝采集",
     "step1_publish": "抖音发布",
+    "step1_image_publish": "图文发布",
     "step2_publish_plan": "千川建计划",
     "step2_pause_plan": "千川暂停",
     "step3_hide_video": "抖音设私密",
@@ -737,7 +739,7 @@ def _summarize_run(ledger, seq, since_id, acc=None, cfg=None):
         step, detail, ok = r["step"], str(r["detail"] or ""), r["ok"]
         pid = _pid_of(detail)
         if ok:
-            if step == "step1_publish" and pid:
+            if step in ("step1_publish", "step1_image_publish") and pid:
                 pub.add(pid)
             elif step == "step2_publish_plan" and pid:
                 qc_ok.add(pid)
@@ -911,6 +913,50 @@ def run_step(step_name, seqs, cfg, pid=None, day=None):
                                 print(f"    本次还能发 {left} 条")
                             products = alloc_products(ledger, left, seq=seq)
                             print(f"    分配商品: {[p['pid'] for p in products]}")
+                        # ---- 图文发布（账号「发布类型=图文」）----
+                        # 用 AI 重绘商品图发抖音图文作品；不挂千川计划、
+                        # 不设私密、不暂停（视频账号走下方原流程，互不影响）。
+                        if accounts_mgr.post_type(acc) == accounts_mgr.POST_TYPE_IMAGE:
+                            print("    === 图文发布模式（AI 商品图 → 图文作品）"
+                                  "：不建千川、不设私密、不暂停 ===")
+                            batch_i = list(products)
+                            pub_i, failed_i, rounds_i = [], set(), 0
+                            while batch_i:
+                                rounds_i += 1
+                                r1 = step1i.run(page, acc, ledger, cfg, batch_i)
+                                pub_round = [r for r in r1
+                                             if not r.get("dry_run")]
+                                pub_i.extend(pub_round)
+                                missed = ({p["pid"] for p in batch_i}
+                                          - {r["pid"] for r in pub_round})
+                                failed_i.update(missed)
+                                if step1.health_low_hit:
+                                    print("    [健康分不足/限额] 本号停止继续"
+                                          "发布图文作品")
+                                    break
+                                if any(r.get("dry_run") for r in (r1 or [])):
+                                    break        # 演练模式不补发
+                                deficit = left - len(pub_i)
+                                if deficit <= 0 or rounds_i >= 3:
+                                    break
+                                print(f"    [补发] 本轮 {len(missed)} 条图文"
+                                      f"没发成，还差 {deficit} 条"
+                                      " → 自动补分商品继续")
+                                more = alloc_products(ledger, deficit,
+                                                      seq=seq,
+                                                      extra_avoid=failed_i)
+                                if not more:
+                                    print("    [补发] 商品池没有可补的商品了")
+                                    break
+                                print(f"    补分商品: "
+                                      f"{[p['pid'] for p in more]}")
+                                batch_i = more
+                            if pub_i:
+                                print(f"    图文发布成功 {len(pub_i)} 条: "
+                                      f"{[(r['pid'], r.get('vid')) for r in pub_i]}")
+                            else:
+                                print("    没有发布成功的图文作品")
+                            raise _StepDone()
                         # ---- 两阶段流程 ----
                         # 阶段1：抖音全部发布完（给千川授权留同步时间）
                         # 阶段2：按发布顺序逐条 千川建计划→暂停→该作品设私密
@@ -1568,14 +1614,32 @@ def run_night_health(seqs, cfg):
                 if hit and hit[0]:
                     print(f"    账号{seq} 今天已发过夜间作品，跳过（防重复）")
                     continue
-                p = random.choice(prods)
-                print(f"    随机商品: {p['pid']}（模板拼接，标题={title}，"
-                      f"不挂购物车直接发布）")
                 run_cfg = json.loads(json.dumps(cfg))
                 run_cfg.setdefault("publish", {})["confirm"] = True
-                with pool.session(acc) as page:
-                    r = step1.publish_night(page, acc, ledger, run_cfg, p,
-                                            title=title)
+                if accounts_mgr.post_type(acc) == accounts_mgr.POST_TYPE_IMAGE:
+                    p = random.choice(prods)
+                    print(f"    随机商品: {p['pid']}（图文：AI 商品图，"
+                          f"标题={title}，不挂购物车直接发布）")
+                    with pool.session(acc) as page:
+                        r = step1i.publish_night(page, acc, ledger, run_cfg,
+                                                 p, title=title)
+                else:
+                    # 2026-12-24 用户规则：补健康分的视频作品必须用「素材段
+                    # =真实素材视频剪辑」的商品，绝不能用主图兜底动画段
+                    # （用图片段补健康分仍会被扣分）。过滤不满足的不选。
+                    import tpl_fx
+                    cands = [x for x in prods
+                             if tpl_fx.has_video_material(x["dir"], x["pid"])]
+                    if not cands:
+                        raise RuntimeError(
+                            "没有「素材段=真实素材视频剪辑」的商品，"
+                            "不能用主图兜底动画段补健康分")
+                    p = random.choice(cands)
+                    print(f"    随机商品: {p['pid']}（视频：模板拼接，"
+                          f"标题={title}，不挂购物车直接发布）")
+                    with pool.session(acc) as page:
+                        r = step1.publish_night(page, acc, ledger, run_cfg, p,
+                                                title=title)
                 print(f"    [完成] 账号{seq}: {r}")
                 ok_n += 1
                 _notify_night_result(acc, True)

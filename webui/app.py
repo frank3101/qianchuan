@@ -505,7 +505,8 @@ def products_pool():
                                "downloaded": False, "has_fx": False,
                                "n_seg": 0,
                                "has_video": False, "n_videos": 0}
-    # 已发布账号：从发布台账(step1_publish 成功记录，排除[演练])按商品ID归集
+    # 已发布账号：从发布台账(step1_publish/step1_image_publish 成功记录，
+    # 排除[演练])按商品ID归集
     pub = {}
     try:
         import sqlite3
@@ -520,7 +521,8 @@ def products_pool():
         con = sqlite3.connect(dbf)
         accs = {}
         for seq, det in con.execute(
-                "SELECT seq,detail FROM run_log WHERE step='step1_publish' AND ok=1"):
+                "SELECT seq,detail FROM run_log WHERE "
+                "step IN ('step1_publish','step1_image_publish') AND ok=1"):
             det = det or ""
             if det.startswith("[演练]"):
                 continue
@@ -1028,6 +1030,106 @@ def dym_ai_test():
         return {"ok": False, "error": f"{type(e).__name__}: {e}"}
 
 
+# ---- 商品图 AI（Agnes 图生图）：图文发布用 AI 重绘商品图 ----
+_IMAGE_AI_DEFAULT = {
+    "enabled": True,
+    "api_base": "https://apihub.agnes-ai.cn/v1",
+    "api_keys": "",
+    "model": "agnes-image-2.5-flash",
+    "size": "1080x1920",
+    "gen_count": 3,
+    "prompt": "",
+    "max_retries": 4,
+    "concurrency": 2,
+    "timeout": 180,
+}
+
+
+def _image_ai_out(ia):
+    keys = [k.strip() for k in re.split(r"[\s,，;；]+", ia.get("api_keys") or "")
+            if k.strip()]
+    hints = [(k[:6] + "…" + k[-4:]) if len(k) > 12 else "已填" for k in keys]
+    out = {k: ia.get(k, v) for k, v in _IMAGE_AI_DEFAULT.items()
+           if k != "api_keys"}
+    out.update({"has_keys": bool(keys), "keys_count": len(keys),
+                "keys_hint": hints, "settings_file": DYM_SETTINGS})
+    return out
+
+
+@app.get("/api/dymatrix/image-ai")
+def dym_image_ai_get():
+    ia = dict(_IMAGE_AI_DEFAULT)
+    ia.update(_read_dym_settings().get("image_ai") or {})
+    return _image_ai_out(ia)
+
+
+class ImageAiReq(BaseModel):
+    enabled: Optional[bool] = None
+    api_base: Optional[str] = None
+    api_keys: Optional[str] = None      # 留空=沿用已存；clear_keys=true 才清空
+    clear_keys: Optional[bool] = None
+    model: Optional[str] = None
+    size: Optional[str] = None
+    gen_count: Optional[int] = None
+    prompt: Optional[str] = None
+    max_retries: Optional[int] = None
+    concurrency: Optional[int] = None
+    timeout: Optional[int] = None
+
+
+@app.post("/api/dymatrix/image-ai")
+def dym_image_ai_save(r: ImageAiReq):
+    dm = _read_dym_settings()
+    ia = dict(_IMAGE_AI_DEFAULT)
+    ia.update(dm.get("image_ai") or {})
+    if r.enabled is not None:
+        ia["enabled"] = bool(r.enabled)
+    if r.api_base is not None:
+        v = r.api_base.strip()
+        if not re.match(r"^https?://", v):
+            raise HTTPException(400, "api_base 需以 http:// 或 https:// 开头")
+        ia["api_base"] = v.rstrip("/")
+    if r.clear_keys:
+        ia["api_keys"] = ""
+    elif r.api_keys is not None and r.api_keys.strip():
+        ia["api_keys"] = r.api_keys.strip()
+    if r.model is not None:
+        v = r.model.strip()
+        if not v:
+            raise HTTPException(400, "model 不能为空")
+        ia["model"] = v
+    if r.size is not None:
+        v = r.size.strip().lower().replace("×", "x").replace("*", "x")
+        if not re.match(r"^\d{3,4}x\d{3,4}$", v):
+            raise HTTPException(400, "size 格式应为 宽x高，如 1080x1920")
+        ia["size"] = v
+    if r.gen_count is not None:
+        if not (1 <= int(r.gen_count) <= 9):
+            raise HTTPException(400, "gen_count 需在 1~9 之间")
+        ia["gen_count"] = int(r.gen_count)
+    if r.prompt is not None:
+        ia["prompt"] = r.prompt.strip()
+    if r.max_retries is not None:
+        if not (0 <= int(r.max_retries) <= 10):
+            raise HTTPException(400, "max_retries 需在 0~10 之间")
+        ia["max_retries"] = int(r.max_retries)
+    if r.concurrency is not None:
+        if not (1 <= int(r.concurrency) <= 8):
+            raise HTTPException(400, "concurrency 需在 1~8 之间")
+        ia["concurrency"] = int(r.concurrency)
+    if r.timeout is not None:
+        if not (10 <= int(r.timeout) <= 600):
+            raise HTTPException(400, "timeout 需在 10~600 秒之间")
+        ia["timeout"] = int(r.timeout)
+    dm["image_ai"] = ia
+    os.makedirs(os.path.dirname(DYM_SETTINGS), exist_ok=True)
+    tmp = DYM_SETTINGS + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(dm, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, DYM_SETTINGS)
+    return {"ok": True, "image_ai": _image_ai_out(ia)}
+
+
 # ---- xuanpin 罗盘多账号登录 ----
 @app.api_route("/api/xuanpin/login-compass", methods=["GET", "POST"])
 def xuanpin_login_compass(name: str):
@@ -1379,6 +1481,8 @@ def dm_accounts_list():
                     "health_low": bool(a.get("health_low")),
                     "night_post": bool(m.night_post_enabled(a)),
                     "auto_hide": bool(m.auto_hide(a)),
+                    "post_type": m.post_type(a),
+                    "post_type_label": m.post_type_label(a),
                     "cart_today": cart_today,
                     "cart_week": cart_week,
                     "banned": bool(a.get("banned")),
@@ -1410,6 +1514,7 @@ def dm_account_add(remark: str = ""):
     rows.append({"seq": seq, "name": f"抖音{seq}",
                  "user_data_dir": udd, "remark": remark or "",
                  "qc_plan_type": m.QC_PLAN_QUANYU,
+                 "post_type": m.POST_TYPE_VIDEO,
                  "night_post": False, "auto_hide": True})
     m.save_accounts(rows)
     try:  # 同步台账
@@ -1498,6 +1603,20 @@ def dm_account_setflag(seq: int, key: str = "one_by_one", value: int = 0):
             break
     m.save_accounts(rows)
     return {"ok": True, "seq": seq, "key": key, "value": bool(value)}
+
+
+@app.api_route("/api/dymatrix/account/post-type", methods=["GET", "POST"])
+def dm_account_post_type(seq: int, value: str = "video"):
+    """设置账号发布类型：
+    - video=模板视频（白天挂车/夜间补发都走视频发布）
+    - image=AI商品图（白天挂车/夜间补发都走图文发布，不建千川/不设私密）
+    视频账号补健康分时只会选「素材段=真实素材视频」的商品。"""
+    m, acc = _get_acc(seq)
+    ptype = m.normalize_post_type(value)
+    if not m.set_post_type(seq, ptype):
+        raise HTTPException(500, "保存发布类型失败")
+    return {"ok": True, "seq": seq, "post_type": ptype,
+            "post_type_label": m.POST_TYPE_LABELS[ptype]}
 
 
 @app.api_route("/api/dymatrix/account/plan-type", methods=["GET", "POST"])

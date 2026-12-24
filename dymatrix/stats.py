@@ -22,6 +22,7 @@ except ImportError:
 
 STEP_LABEL = {
     "step1_publish": "抖音发布",
+    "step1_image_publish": "图文发布",
     "step2_publish_plan": "千川建计划",
     "step2_plan": "千川建计划",
     "step2_qianchuan": "千川建计划",
@@ -114,7 +115,7 @@ def today(cfg, day=None):
 
         if not ok:
             continue
-        if st == "step1_publish":
+        if st in ("step1_publish", "step1_image_publish"):
             if "[演练]" in det or "未点发布" in det:   # 演练不算真发
                 continue
             rec["fx_count"] += 1

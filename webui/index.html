@@ -643,7 +643,7 @@
       <div class="tbl-wrap tbl-scroll" id="dm-acc-scroll">
         <table class="pool"><thead><tr>
           <th style="width:90px">账号名称</th><th>备注</th><th style="width:96px">实名人</th><th style="width:76px">粉丝数</th><th style="width:90px">浏览器</th>
-          <th style="width:120px">千川计划类型</th><th style="width:110px">逐条发布</th><th style="width:86px">夜间补发</th><th style="width:104px">发布后设私密</th><th style="width:110px">健康分</th><th style="width:76px">封禁</th>
+          <th style="width:88px">发布类型</th><th style="width:120px">千川计划类型</th><th style="width:110px">逐条发布</th><th style="width:86px">夜间补发</th><th style="width:104px">发布后设私密</th><th style="width:110px">健康分</th><th style="width:76px">封禁</th>
           <th style="width:80px">抖音</th><th style="width:80px">千川</th></tr></thead>
           <tbody id="dm-tbody"></tbody></table>
         <div class="tbl-empty" id="dm-empty" style="padding:26px 0">（还没有账号，点「＋ 新增账号」创建第一个）</div>
@@ -768,6 +768,32 @@
         <span class="status" id="ai-status" style="margin:8px 0 0 8px"></span>
       </div>
       <p class="desc" style="margin-top:6px">免费方案：到 <b>open.bigmodel.cn</b>（智谱开放平台）注册并实名 → API Keys → 创建 Key，模型填 <b>glm-4.5-flash</b> 或 <b>glm-4.7-flash</b>（官方永久免费、0 元，效果远好于本地模板）。保存后点「全部重新生成」即可把旧兜底文案覆盖成 AI 现场创作。不想配 Key 也可用「📋 批量粘贴文案」：一键复制全部商品清单和提示词，去豆包/Kimi 一次性问完，把结果整段粘回来自动按序号绑定入库。</p>
+    </div>
+    <div class="card">
+      <label class="top">🎨 商品图 AI（Agnes 图生图 · 图文发布用；原图保留，AI 重绘变体存 ai_images/）</label>
+      <div class="pillrow">
+        <span class="pill">API 地址 <input type="text" id="imgai-base" placeholder="https://apihub.agnes-ai.cn/v1" style="width:250px"></span>
+        <span class="pill">模型 <input type="text" id="imgai-model" placeholder="agnes-image-2.5-flash" style="width:190px"></span>
+        <span class="pill">尺寸 <input type="text" id="imgai-size" placeholder="1080x1920" style="width:100px"></span>
+        <span class="pill">每个商品生成 <input type="number" id="imgai-count" min="1" max="9" value="3" style="width:64px"> 张</span>
+      </div>
+      <div class="pillrow" style="margin-top:8px">
+        <span class="pill" style="flex:1">API Key 池（可多行/逗号分隔，轮询使用；留空=沿用已存，输入框不回显）<textarea id="imgai-keys" rows="2" placeholder="每行一个 Key（429 自动冷却换下一个）" style="width:100%;min-width:280px"></textarea></span>
+      </div>
+      <div class="pillrow" style="margin-top:8px">
+        <span class="pill" style="flex:1">重绘提示词（留空=用默认提示词）<textarea id="imgai-prompt" rows="2" placeholder="留空使用默认提示词" style="width:100%;min-width:280px"></textarea></span>
+      </div>
+      <div class="pillrow" style="margin-top:8px">
+        <span class="pill">重试次数 <input type="number" id="imgai-retries" min="0" max="10" style="width:64px"></span>
+        <span class="pill">并发 <input type="number" id="imgai-concurrency" min="1" max="8" style="width:64px"></span>
+        <span class="pill">超时(秒) <input type="number" id="imgai-timeout" min="10" max="600" style="width:76px"></span>
+        <label style="display:flex;align-items:center;gap:4px;font-size:13px"><input type="checkbox" id="imgai-enabled"> 启用</label>
+      </div>
+      <div class="pillrow" style="margin-top:8px">
+        <button class="btn b" onclick="imgaiSave()">保存商品图 AI 配置</button>
+        <span id="imgai-hint" style="font-size:12px;color:var(--sub);align-self:center"></span>
+      </div>
+      <p class="desc" style="margin-top:6px">账号管理里把账号「发布类型」切为「图文」后，白天挂车发布和夜间补发都用这里的 AI 重绘商品图发抖音图文作品（不建千川、不设私密）。结果按原图指纹+参数缓存，同图不重复扣费；换提示词/模型/张数会自动重新生成。</p>
     </div>
   </div>
 
@@ -1011,7 +1037,7 @@ function showPage(name){
   if(name==='vnc') loadVnc();
   if(name==='publish'){ loadToday(); loadAccChecks(); }
   if(name==='accounts'){ loadDmAccounts(); loadCx(); setInterval(()=>{ if(curPage==='accounts') loadCx(); }, 15000); }
-  if(name==='settings'){ loadSettings(); loadAiCfg(); loadWords(); }
+  if(name==='settings'){ loadSettings(); loadAiCfg(); loadImageAi(); loadWords(); }
   if(name==='wecom'){ loadWecom(); }
   const firstTab = TABS[name] && TABS[name][0];
   if(firstTab) switchTab(firstTab[0]);
@@ -1783,6 +1809,18 @@ async function dmSetAutoHide(seq, on){
     loadDmAccounts();
   }catch(e){ toast('设置失败: '+e.message); }
 }
+async function dmSetPostType(seq, value){
+  const label = value === 'image' ? '图文（AI 商品图）' : '视频（模板视频）';
+  const msg = value === 'image'
+    ? `把账号${seq} 的发布类型切换为「图文（AI 商品图）」？\n之后白天挂车发布和夜间补发都用 AI 重绘商品图发图文作品（不建千川、不设私密）。`
+    : `把账号${seq} 的发布类型切换为「视频（模板视频）」？\n之后白天挂车发布和夜间补发都用模板视频剪辑成片发布；\n夜间补健康分只选素材段=真实素材视频的商品（主图兜底动画段不选）。`;
+  if(!confirm(msg)) return loadDmAccounts();
+  try{
+    await api('/api/dymatrix/account/post-type?seq='+seq+'&value='+encodeURIComponent(value));
+    toast('账号'+seq+' 发布类型已设为：'+label);
+    loadDmAccounts();
+  }catch(e){ toast('设置失败: '+e.message); loadDmAccounts(); }
+}
 async function dmSetHealth(seq, on){
   if(on && !confirm('把账号'+seq+' 标记为「健康分不足」？\n限制：每天最多添加购物车 1 次，每周最多 3 次；用完自动停止发布。\n已发布作品的千川计划仍可正常补建。如需完全不发布请用「封禁」。')) return;
   if(!on && !confirm('取消账号'+seq+' 的「健康分不足」标记，恢复按粉丝数正常发布？')) return;
@@ -1838,6 +1876,9 @@ async function loadDmAccounts(){
       const bn = a.banned
         ? `<span class="badge" style="cursor:pointer;background:#ffd6d6;color:#b71c1c;font-weight:700" title="已封禁：每天发布任务直接跳过该号，不发布任何作品。点击解封" onclick="event.stopPropagation();dmSetBanned(${a.seq},false)">🚫 是</span>`
         : `<span class="badge w" style="cursor:pointer" title="点击标记为「封禁」：该号每天发布直接跳过、不发布任何作品" onclick="event.stopPropagation();dmSetBanned(${a.seq},true)">否</span>`;
+      const pt = a.post_type === 'image'
+        ? `<span class="badge" style="cursor:pointer;background:#e8f0fe;color:#1a56db;font-weight:700" title="发布类型=图文：白天挂车发布/夜间补发都用 AI 商品图发图文作品（不建千川、不设私密）。点击切换为视频" onclick="event.stopPropagation();dmSetPostType(${a.seq},'video')">图文</span>`
+        : `<span class="badge f" style="cursor:pointer" title="发布类型=视频：模板视频剪辑后发布；夜间补健康分只选素材段=真实素材视频的商品。点击切换为 AI 商品图图文" onclick="event.stopPropagation();dmSetPostType(${a.seq},'image')">视频</span>`;
       const fansCell = (a.fans === null || a.fans === undefined || a.fans === '')
         ? '<span style="color:var(--sub)">-</span>'
         : `<span title="${a.fans_ts ? '采集时间 ' + a.fans_ts : '每天 00:00 随发布上限一起采集'}" style="cursor:default">${dmFmtFans(a.fans)}</span>`;
@@ -1849,6 +1890,7 @@ async function loadDmAccounts(){
           onclick="event.stopPropagation();dmSetRealname(${a.seq})">${a.realname ? escapeHtml(a.realname) : '<span style="color:var(--sub)">填写</span>'}</span></td>
         <td>${fansCell}</td>
         <td>${a.running?'<span class="badge f">运行中</span>':'未打开'}</td>
+        <td>${pt}</td>
         <td><select onclick="event.stopPropagation()" onchange="dmSetPlanType(${a.seq},this.value)" style="width:100%;padding:4px 6px;border:1px solid var(--line);border-radius:6px;background:var(--bg,#fff);color:var(--tx)">
           <option value="quanyu" ${(a.qc_plan_type||'quanyu')==='quanyu'?'selected':''}>全域投放</option>
           <option value="chengfang" ${a.qc_plan_type==='chengfang'?'selected':''}>乘方</option>
@@ -2246,6 +2288,45 @@ async function aiTest(){
       ? '<span style="color:var(--green)">✅ AI 连通正常，生成示例：' + escapeHtml(JSON.stringify(r.result).slice(0,80)) + '</span>'
       : '<span style="color:var(--red)">❌ ' + escapeHtml(r.error||'') + '</span>';
   }catch(e){ st.innerHTML = '<span style="color:var(--red)">❌ ' + escapeHtml(e.message) + '</span>'; }
+}
+
+/* ============ 商品图 AI（Agnes 图生图）配置 ============ */
+async function loadImageAi(){
+  try{
+    const r = await api('/api/dymatrix/image-ai');
+    $('imgai-base').value = r.api_base || '';
+    $('imgai-model').value = r.model || '';
+    $('imgai-size').value = r.size || '';
+    $('imgai-count').value = r.gen_count || 3;
+    $('imgai-prompt').value = r.prompt || '';
+    $('imgai-retries').value = (r.max_retries !== undefined ? r.max_retries : 4);
+    $('imgai-concurrency').value = (r.concurrency !== undefined ? r.concurrency : 2);
+    $('imgai-timeout').value = (r.timeout !== undefined ? r.timeout : 180);
+    $('imgai-enabled').checked = !!r.enabled;
+    $('imgai-keys').value = '';
+    $('imgai-hint').textContent = r.has_keys
+      ? `已存 ${r.keys_count} 个 Key（${(r.keys_hint||[]).join(' / ')}）`
+      : '⚠️ 还没填 API Key，图文发布前请先填好保存';
+  }catch(e){}
+}
+async function imgaiSave(){
+  const body = {
+    enabled: $('imgai-enabled').checked,
+    api_base: $('imgai-base').value.trim(),
+    api_keys: $('imgai-keys').value.trim(),
+    model: $('imgai-model').value.trim(),
+    size: $('imgai-size').value.trim(),
+    gen_count: +$('imgai-count').value || 3,
+    prompt: $('imgai-prompt').value.trim(),
+    max_retries: +$('imgai-retries').value || 0,
+    concurrency: +$('imgai-concurrency').value || 2,
+    timeout: +$('imgai-timeout').value || 180,
+  };
+  try{
+    await api('/api/dymatrix/image-ai', body);
+    toast('商品图 AI 配置已保存');
+    loadImageAi();
+  }catch(e){ toast('保存失败: '+e.message); }
 }
 
 /* ============ 企业微信互通配置（照亮切工坊版式） ============ */

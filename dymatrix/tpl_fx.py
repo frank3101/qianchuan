@@ -296,6 +296,12 @@ def _face_free_vids(prod_dir, pid, verbose=True):
     开头 0.4s 若色彩杂乱（高频边缘多）且无人脸，仍可能是人群 → 保守排除。
     另支持 <pid>/素材段/黑名单.txt 手动写文件名（video-1.mp4 每行一个）。
     """
+    global cv2
+    try:
+        cv2  # noqa: B018
+    except NameError:
+        import cv2 as _cv2
+        cv2 = _cv2
     det_w, det_h = 320, 568
     det = cv2.FaceDetectorYN_create(model_path(), '', (det_w, det_h), 0.55, 0.3, 5000)
     seg_dir = os.path.join(prod_dir, '素材段')
@@ -354,6 +360,60 @@ def _seg_count(prod_dir):
                 and not f.startswith('_tmp')])
 
 
+def _seg_source_path(prod_dir):
+    return os.path.join(prod_dir, '素材段', '_source.json')
+
+
+def _write_seg_source(prod_dir, pid, source):
+    """记录该商品素材段来源：video=真实素材视频剪辑 / image=商品主图兜底动画。
+    供「补健康分视频作品不能选图片素材段」筛选使用。"""
+    d = os.path.join(prod_dir, '素材段')
+    try:
+        os.makedirs(d, exist_ok=True)
+        p = _seg_source_path(prod_dir)
+        tmp = p + '.tmp'
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump({'pid': str(pid), 'source': source,
+                       'ts': time.strftime('%Y-%m-%d %H:%M:%S')}, f,
+                      ensure_ascii=False)
+        os.replace(tmp, p)
+    except Exception:
+        pass
+
+
+def segment_source(prod_dir, pid=None, refresh=False, verbose=False):
+    """该商品素材段是「真实素材视频剪辑」还是「主图兜底动画」。
+    返回 "video" / "image"。优先读 素材段/_source.json；没有则用同一套
+    人脸过滤逻辑判定一次并落盘缓存（老商品首次调用会跑 YuNet，可能几秒）。"""
+    pid = str(pid or os.path.basename(prod_dir.rstrip('/\\')))
+    p = _seg_source_path(prod_dir)
+    if not refresh and os.path.isfile(p):
+        try:
+            with open(p, encoding='utf-8') as f:
+                src = (json.load(f) or {}).get('source')
+            if src in ('video', 'image'):
+                return src
+        except Exception:
+            pass
+    try:
+        safe = _face_free_vids(prod_dir, pid, verbose=verbose)
+    except Exception:
+        # 检测失败（缺 OpenCV/模型/文件读不到）不能当成「图片段」写缓存
+        # 误标，返回保守值让调用方本次不选它，下次再试。
+        return 'image'
+    src = 'image' if len(safe) < 1 else 'video'
+    _write_seg_source(prod_dir, pid, src)
+    return src
+
+
+def has_video_material(prod_dir, pid=None):
+    """素材段是否来自真实素材视频（非主图兜底动画）。"""
+    try:
+        return segment_source(prod_dir, pid) == 'video'
+    except Exception:
+        return False
+
+
 def prepare_segments(prod_dir, pid, count=3, cfg=None, verbose=True, force=False):
     """给商品预生成 N 个素材段版本（画面变形 + 随机音乐），存 <pid>/素材段/。
 
@@ -383,6 +443,7 @@ def prepare_segments(prod_dir, pid, count=3, cfg=None, verbose=True, force=False
         if verbose:
             print(f'  [素材段] {pid} 全部素材含人脸，改用商品主图动画段')
         use_image = True
+    _write_seg_source(prod_dir, pid, 'image' if use_image else 'video')
     musics = _music_files(cfg)
     if not musics and verbose:
         print(f'  [素材段] 警告：音乐库为空 {music_root(cfg)}（素材段将静音）')

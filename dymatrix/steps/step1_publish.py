@@ -400,12 +400,18 @@ def _add_declaration(page, decl, tries=3):
                 raise RuntimeError('页面上没有「自主声明」行')
             page.wait_for_timeout(1500)
             # 2) 弹层里点目标声明项（取精确文本的叶子节点，优先弹层内最后一个）
+            #    真实鼠标点 span 会被外层 <label class="semi-radio"> 拦截，这里
+            #    用 JS 点最近的 label（视频页/图文页弹层结构一致，实测都能选中）
             picked = page.evaluate("""(label) => {
               const els = [...document.querySelectorAll('div,span,li,label')]
                 .filter(e => !e.children.length &&
                         (e.textContent||'').trim() === label);
               if (!els.length) return false;
-              els[els.length - 1].click();
+              const leaf = els[els.length - 1];
+              const lab = leaf.closest('label') || leaf.parentElement || leaf;
+              lab.click();
+              const inp = lab.querySelector ? lab.querySelector('input[type=radio]') : null;
+              if (inp && !inp.checked) inp.click();
               return true;
             }""", decl)
             if not picked:
@@ -879,8 +885,8 @@ def _grab_latest_vid(page, desc, exclude=frozenset()):
             vids = p.evaluate("""() => {
               const out = [];
               for (const a of document.querySelectorAll(
-                      'a[href*="video"],a[href*="item"]')) {
-                const m = (a.href||'').match(/(?:video|item)[\\/](\\d{15,25})/);
+                      'a[href*="video"],a[href*="note"],a[href*="item"]')) {
+                const m = (a.href||'').match(/(?:video|note|item)[\\/](\\d{15,25})/);
                 if (m) out.push(m[1]);
               }
               return Array.from(new Set(out)).slice(0, 10);

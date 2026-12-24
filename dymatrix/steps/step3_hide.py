@@ -3,7 +3,8 @@
 
 路径（hide_video.py 实测提炼）：
   douyin.com/user/self 个人主页（作品tab）
-  -> 找到卡片 a[href*='/video/<vid>']（找不到就滚动等瀑布流加载）
+  -> 找到卡片 a[href*='/video/<vid>'] 或 a[href*='/note/<vid>']（图文作品是
+     /note/，找不到就滚动等瀑布流加载）
   -> 批量管理 -> 勾选卡片复选框（React 受控，须真实鼠标点击）
   -> 权限设置 -> 私密·仅自己可见 -> 确认
   -> 刷新验证：作品tab卡片消失、私密tab出现
@@ -56,7 +57,7 @@ def _ensure_self_page(page):
 def _card_on_page(page, vid):
     """作品卡片当前是否在页面上"""
     return page.evaluate(
-        """(vid) => document.querySelector(`a[href*='/video/${vid}']`)
+        """(vid) => document.querySelector(`a[href*='/video/${vid}'],a[href*='/note/${vid}']`)
            ? 'found' : 'not-found'""", vid) == "found"
 
 
@@ -70,11 +71,11 @@ def _select_card(page, vid):
     卡片可能在屏幕外（作品多时排在下面）：先滚到可视区，否则
     elementFromPoint 是 null、鼠标点击落空，永远「勾选未生效」。"""
     page.evaluate(
-        """(vid) => { const a = document.querySelector(`a[href*='/video/${vid}']`);
+        """(vid) => { const a = document.querySelector(`a[href*='/video/${vid}'],a[href*='/note/${vid}']`);
            if (a) a.scrollIntoView({block: 'center'}); }""", vid)
     page.wait_for_timeout(800)
     box = page.evaluate("""(vid) => {
-        const a = document.querySelector(`a[href*='/video/${vid}']`);
+        const a = document.querySelector(`a[href*='/video/${vid}'],a[href*='/note/${vid}']`);
         if (!a) return null;
         let card = a;
         for (let k = 0; k < 6 && card; k++) {
@@ -200,6 +201,6 @@ def _hide_one(page, account, ledger, vid):
     page.reload(wait_until="domcontentloaded", timeout=60000)
     page.wait_for_timeout(6000)
     gone = page.evaluate(
-        """(vid) => document.querySelector(`a[href*='/video/${vid}']`)
+        """(vid) => document.querySelector(`a[href*='/video/${vid}'],a[href*='/note/${vid}']`)
            ? 'still-here' : 'gone'""", vid)
     print(f"    [设私密] {vid} 作品tab: {gone}")

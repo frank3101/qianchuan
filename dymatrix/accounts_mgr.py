@@ -98,6 +98,11 @@ FLAG_HEALTH_LOW = "health_low"      # 健康分不足：购物车每天 1 次、
 FLAG_BANNED = "banned"              # 封禁：发布/补建/演练一律跳过该号（不发布任何作品）
 FLAG_NIGHT_POST = "night_post"      # 夜间补发：每晚 22:00（或企微确认后）补发 1 条，账号级独立开关
 FLAG_AUTO_HIDE = "auto_hide"        # 发布后设私密：该号抖音作品发布后自动设私密，账号级开关
+FLAG_POST_TYPE = "post_type"        # 发布类型：video=模板视频(视频发布) / image=AI商品图(图文发布)
+
+POST_TYPE_VIDEO = "video"
+POST_TYPE_IMAGE = "image"
+POST_TYPE_LABELS = {POST_TYPE_VIDEO: "视频", POST_TYPE_IMAGE: "图文"}
 
 # 千川计划类型（存在 accounts.json 的账号记录里，老账号缺省=全域投放）
 QC_PLAN_QUANYU = "quanyu"
@@ -171,6 +176,41 @@ def auto_hide(acc, default=True):
     return bool(default)
 
 
+def normalize_post_type(value):
+    """账号发布类型：video=模板视频(视频发布)，image=AI商品图(图文发布)。
+    兼容中文/旧值；未知值安全回退视频."""
+    v = str(value or "").strip().lower()
+    if v in ("image", "img", "图文", "ai", "ai图", "图文发布"):
+        return POST_TYPE_IMAGE
+    return POST_TYPE_VIDEO
+
+
+def post_type(acc):
+    """该账号发布类型：video（视频）/ image（AI商品图图文）。
+    白天挂车发布和夜间补发都按这个类型走。"""
+    return normalize_post_type((acc or {}).get(FLAG_POST_TYPE))
+
+
+def post_type_label(acc):
+    return POST_TYPE_LABELS[post_type(acc)]
+
+
+def set_post_type(seq, value):
+    """设置账号发布类型并落盘，返回是否成功。"""
+    ptype = normalize_post_type(value)
+    rows = load_accounts()
+    for a in rows:
+        try:
+            if int(a.get("seq", 0)) != int(seq):
+                continue
+        except (TypeError, ValueError):
+            continue
+        a[FLAG_POST_TYPE] = ptype
+        save_accounts(rows)
+        return True
+    return False
+
+
 def ensure_account_flags():
     """把新账号级开关一次性写入 accounts.json（兼容旧数据，幂等）：
     - 旧版「健康分不足」账号原本每晚自动补发 → night_post=True；其余 False；
@@ -186,6 +226,9 @@ def ensure_account_flags():
             changed = True
         if FLAG_AUTO_HIDE not in a:
             a[FLAG_AUTO_HIDE] = True
+            changed = True
+        if FLAG_POST_TYPE not in a:
+            a[FLAG_POST_TYPE] = POST_TYPE_VIDEO
             changed = True
     if changed:
         save_accounts(rows)
@@ -261,7 +304,9 @@ def build(root, count, prefix="抖音", launchers=True):
                    old_rec.get("qc_plan_type")),
                "night_post": bool(old_rec.get(
                    FLAG_NIGHT_POST, health_low(old_rec))),
-               "auto_hide": bool(old_rec.get(FLAG_AUTO_HIDE, True))}
+               "auto_hide": bool(old_rec.get(FLAG_AUTO_HIDE, True)),
+               "post_type": normalize_post_type(
+                   old_rec.get(FLAG_POST_TYPE))}
         # 保留账号级自定义设置（如 one_by_one 逐条发布模式），
         # 否则每次「生成/更新账号」都会把开关冲掉
         for k, v in old_rec.items():
