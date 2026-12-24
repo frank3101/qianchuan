@@ -85,7 +85,7 @@ def _img_fingerprint(path):
 def _params_of(ia, count, prompt):
     return {
         "api_base": (str(ia.get("api_base") or "").strip().rstrip("/")
-                     or "https://apihub.agnes-ai.cn/v1"),
+                     or "https://api.agnes-ai.cn/v1"),
         "model": str(ia.get("model") or "").strip() or "agnes-image-2.5-flash",
         "size": str(ia.get("size") or "").strip() or "1080x1920",
         "prompt": str(prompt if prompt is not None else (ia.get("prompt") or "")).strip(),
@@ -348,7 +348,7 @@ def ensure_ai_images(cfg, prod_dir, pid, count=None, prompt=None,
 def agnes_keypool_img2img(api_keys, image_list, output_dir, prompt: str = "",
                           model: str = "agnes-image-2.5-flash", size: str = "1024x1024",
                           gen_count: int = 1,
-                          api_base: str = "https://apihub.agnes-ai.cn/v1",
+                          api_base: str = "https://api.agnes-ai.cn/v1",
                           max_retries: int = 4, concurrency: int = 1,
                           timeout: int = 180) -> Tuple[Dict, List[str]]:
     """Agnes 密钥池批量图生图（原影刀函数核心逻辑）。
@@ -461,7 +461,7 @@ def agnes_keypool_img2img(api_keys, image_list, output_dir, prompt: str = "",
             return result, []
 
         api_base = (str(api_base or "").strip()
-                    or "https://apihub.agnes-ai.cn/v1").rstrip("/")
+                    or "https://api.agnes-ai.cn/v1").rstrip("/")
         api_url = api_base + "/images/generations"
         model = str(model or "").strip() or "agnes-image-2.5-flash"
         size = str(size or "").strip() or "1024x1024"

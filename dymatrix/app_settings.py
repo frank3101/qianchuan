@@ -91,7 +91,7 @@ DEFAULT_CONTENT = {
 # 商品图 AI（Agnes 图生图）：图文作品发布时用 AI 重绘的商品图
 DEFAULT_IMAGE_AI = {
     "enabled": True,
-    "api_base": "https://apihub.agnes-ai.cn/v1",
+    "api_base": "https://api.agnes-ai.cn/v1",
     "api_keys": "",          # 可多行/逗号分隔，多密钥轮询池
     "model": "agnes-image-2.5-flash",
     "size": "1080x1920",     # 抖音图文推荐 9:16 竖版；也可写 1024x1024/2K 等

@@ -1033,7 +1033,7 @@ def dym_ai_test():
 # ---- 商品图 AI（Agnes 图生图）：图文发布用 AI 重绘商品图 ----
 _IMAGE_AI_DEFAULT = {
     "enabled": True,
-    "api_base": "https://apihub.agnes-ai.cn/v1",
+    "api_base": "https://api.agnes-ai.cn/v1",
     "api_keys": "",
     "model": "agnes-image-2.5-flash",
     "size": "1080x1920",
