@@ -123,6 +123,13 @@ DEFAULT_REAL = {
     "crf": 23,
 }
 
+DEFAULT_TOPICS_GEN = {
+    "auto": True,         # 主题池没可用主题时自动用文本模型生成补充
+    "gen_count": 6,       # 每次自动补充生成几个
+    "max_rounds": 3,      # 最多向模型请求几轮（校验/去重后不够会再要）
+    "model": "",          # 留空用 ai.model
+}
+
 DEFAULT_SETTINGS = {
     "version": VERSION,
     "paths": dict(DEFAULT_PATHS),
@@ -131,6 +138,7 @@ DEFAULT_SETTINGS = {
     "image_ai": dict(DEFAULT_IMAGE_AI),
     "card": dict(DEFAULT_CARD),
     "real": dict(DEFAULT_REAL),
+    "topics_gen": dict(DEFAULT_TOPICS_GEN),
 }
 
 # 常见 AI 服务商预设（OpenAI 兼容协议）
@@ -304,6 +312,8 @@ def load_config(cfg_file="config.json"):
     cfg["image_ai"] = dict(settings.get("image_ai") or DEFAULT_IMAGE_AI)
     cfg["card"] = dict(DEFAULT_CARD, **(settings.get("card") or {}))
     cfg["real"] = dict(DEFAULT_REAL, **(settings.get("real") or {}))
+    cfg["topics_gen"] = dict(DEFAULT_TOPICS_GEN,
+                             **(settings.get("topics_gen") or {}))
     cfg["content"] = dict(settings.get("content") or {})
     cfg["settings"] = settings
     cfg["settings_file"] = settings_path()

@@ -25,6 +25,7 @@ import knowledge_topics
 
 DEFAULT_ROOT = "/千川_免投流/养号素材"
 LEDGER_NAME = "_ledger.json"
+EXTRA_NAME = "_topics_extra.json"   # 自动扩充主题池（文本模型生成、校验通过后落盘）
 SIM_THRESHOLD = 0.60
 NGRAM_N = 4
 RECENT_VARIANTS_KEEP = 30
@@ -70,6 +71,48 @@ def save_ledger(root_dir, data):
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
     os.replace(tmp, p)
+
+
+# ---------------------------------------------------------------- 主题池（内置 + 自动扩充）
+def extra_path(root_dir):
+    return os.path.join(root_dir, EXTRA_NAME)
+
+
+def load_extra(root_dir):
+    """读取自动扩充的主题列表（_topics_extra.json），缺失/损坏返回 []。"""
+    p = extra_path(root_dir)
+    if not os.path.exists(p):
+        return []
+    try:
+        with open(p, encoding="utf-8") as f:
+            d = json.load(f) or {}
+    except Exception:
+        return []
+    if isinstance(d, dict):
+        d = d.get("topics") or []
+    return [t for t in (d or []) if isinstance(t, dict) and t.get("id")]
+
+
+def save_extra(root_dir, topics):
+    os.makedirs(root_dir, exist_ok=True)
+    p = extra_path(root_dir)
+    tmp = p + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"topics": list(topics or []),
+                   "updated": time.strftime("%Y-%m-%d %H:%M:%S")},
+                  f, ensure_ascii=False, indent=1)
+    os.replace(tmp, p)
+
+
+def all_topics(root_dir):
+    """主题池全量 = 内置 41 个 + 自动扩充的（id 去重，内置优先）。"""
+    out = list(knowledge_topics.TOPICS)
+    seen = {t.get("id") for t in out}
+    for t in load_extra(root_dir):
+        if t.get("id") not in seen:
+            out.append(t)
+            seen.add(t.get("id"))
+    return out
 
 
 # ---------------------------------------------------------------- 文案相似度
@@ -147,8 +190,9 @@ def today_domains(root_data, today):
 
 
 def pick_topic(root_dir, seq, date_str, month=None, topics=None, ledger=None):
-    """选一个未用过、文案不重复、领域尽量不撞的主题；没有可用主题返回 None。"""
-    topics = topics if topics is not None else knowledge_topics.TOPICS
+    """选一个未用过、文案不重复、领域尽量不撞的主题；没有可用主题返回 None。
+    topics 缺省 = 内置主题 + 自动扩充主题（all_topics）。"""
+    topics = topics if topics is not None else all_topics(root_dir)
     d = ledger if ledger is not None else load_ledger(root_dir)
     used = set((d.get("topics") or {}).keys())
     avoid_today = today_domains(d, date_str)
@@ -280,9 +324,10 @@ def summary(cfg=None):
     r = root(cfg)
     d = load_ledger(r) if os.path.isdir(r) else {"topics": {}, "images": {}, "variants": [], "history": []}
     used = d.get("topics") or {}
-    total = len(knowledge_topics.TOPICS)
+    topics = all_topics(r)
+    total = len(topics)
     by_domain = {}
-    for t in knowledge_topics.TOPICS:
+    for t in topics:
         dom = t.get("domain", "")
         by_domain.setdefault(dom, [0, 0])
         by_domain[dom][1] += 1
@@ -292,6 +337,8 @@ def summary(cfg=None):
         "root": r, "exists": os.path.isdir(r),
         "topics_total": total, "topics_used": len(used),
         "topics_left": max(0, total - len(used)),
+        "topics_builtin": len(knowledge_topics.TOPICS),
+        "topics_extra": max(0, total - len(knowledge_topics.TOPICS)),
         "published": sum(1 for v in used.values() if v.get("status") == "published"),
         "domains": [{"domain": k, "used": v[0], "total": v[1]}
                     for k, v in sorted(by_domain.items())],

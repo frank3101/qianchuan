@@ -33,6 +33,7 @@ import steps.step1_image_post as step1i  # noqa: E402
 import steps.step1_card_post as step1c  # noqa: E402
 import steps.step1_real_post as step1r  # noqa: E402
 import health_assets  # noqa: E402
+import knowledge_gen  # noqa: E402
 import real_pool  # noqa: E402
 import steps.step2_qianchuan as step2  # noqa: E402
 import steps.step3_hide as step3  # noqa: E402
@@ -1304,15 +1305,30 @@ def _night_done_today(ledger, seq):
     return bool(hit and hit[0])
 
 
+def _pick_topic_auto(root_dir, seq, date_str, month, cfg):
+    """选一个可用主题；主题池用尽时自动用文本模型扩充一批再选（不重复发）。"""
+    topic = health_assets.pick_topic(root_dir, seq, date_str, month=month)
+    if topic is not None:
+        return topic
+    print("    [主题池] 没有可用主题，尝试自动生成补充…")
+    added = knowledge_gen.auto_extend(root_dir, cfg, need=3)
+    if added:
+        print(f"    [主题池] 新生成 {len(added)} 个主题: "
+              f"{[t.get('title') for t in added]}")
+    topic = health_assets.pick_topic(root_dir, seq, date_str, month=month)
+    if topic is None:
+        raise RuntimeError("养号主题池没有可用主题（已尝试自动生成但仍未补足，"
+                           "或 AI 未配置/生成失败），不重复发")
+    return topic
+
+
 def _night_publish_card(acc, ledger, cfg, pool):
     """夜间补健康分 · 知识卡模式：选主题 → 生成 4 张知识卡 → 图文发布（不挂车）。"""
     seq = acc["seq"]
     root_dir = health_assets.root(cfg)
     date_str = time.strftime("%Y-%m-%d")
     month = int(time.strftime("%m"))
-    topic = health_assets.pick_topic(root_dir, seq, date_str, month=month)
-    if topic is None:
-        raise RuntimeError("养号主题池没有可用主题（未重复主题用尽或文案重复），不重复发")
+    topic = _pick_topic_auto(root_dir, seq, date_str, month, cfg)
     run_cfg = json.loads(json.dumps(cfg))
     run_cfg.setdefault("publish", {})["confirm"] = True
     print(f"    选主题: {topic['id']} 《{topic.get('title')}》"
@@ -1340,9 +1356,7 @@ def _night_publish_real(acc, ledger, cfg, pool):
         raise RuntimeError(
             f"实拍素材池可用素材不足（可用 {info['sources_available']} 段，至少需 {min_k} 段）："
             "请把自拍原片放进 养号素材/实拍/视频/ 后重试，不重复发")
-    topic = health_assets.pick_topic(root_dir, seq, date_str, month=month)
-    if topic is None:
-        raise RuntimeError("养号主题池没有可用主题（未重复主题用尽或文案重复），不重复发")
+    topic = _pick_topic_auto(root_dir, seq, date_str, month, cfg)
     run_cfg = json.loads(json.dumps(cfg))
     run_cfg.setdefault("publish", {})["confirm"] = True
     print(f"    选主题: {topic['id']} 《{topic.get('title')}》"
@@ -1447,7 +1461,7 @@ def main():
                                     "hide", "pause", "rehearse", "setcount",
                                     "status", "export", "settings",
                                     "gen-copy", "copies", "gen-fx", "stats",
-                                    "night-health"])
+                                    "gen-topics", "night-health"])
     ap.add_argument("--account", help="账号序号：单个或逗号分隔多个（如 1,3,5）")
     ap.add_argument("--all", action="store_true")
     ap.add_argument("--count", type=int, help="setcount 用：每日发布条数")
@@ -1536,6 +1550,19 @@ def main():
 
     if args.cmd == "init":
         subprocess_init()
+        return
+
+    if args.cmd == "gen-topics":
+        # 手动扩充养号主题池：文本模型生成新主题 → 校验查重 → 写入 _topics_extra.json
+        n = int(args.count or (CFG.get("topics_gen") or {}).get("gen_count") or 6)
+        root_dir = health_assets.root(CFG)
+        print(f"[gen-topics] 主题池目录 {root_dir}，目标生成 {n} 个"
+              + ("（dry 演练：不落盘）" if args.dry else ""))
+        res = knowledge_gen.gen_topics(root_dir, CFG, count=n, log=print,
+                                       dry=bool(args.dry))
+        print(f"[gen-topics] 通过 {len(res['added'])} 个 / 丢弃 {len(res['rejected'])} 个")
+        for t in res["added"]:
+            print(f"  + {t['id']}｜{t['domain']}｜{t['title']}")
         return
 
     ledger = Ledger(CFG)
