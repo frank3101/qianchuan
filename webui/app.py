@@ -1483,6 +1483,8 @@ def dm_accounts_list():
                     "auto_hide": bool(m.auto_hide(a)),
                     "post_type": m.post_type(a),
                     "post_type_label": m.post_type_label(a),
+                    "health_mode": m.health_mode(a),
+                    "health_mode_label": m.health_mode_label(a),
                     "cart_today": cart_today,
                     "cart_week": cart_week,
                     "banned": bool(a.get("banned")),
@@ -1515,6 +1517,7 @@ def dm_account_add(remark: str = ""):
                  "user_data_dir": udd, "remark": remark or "",
                  "qc_plan_type": m.QC_PLAN_QUANYU,
                  "post_type": m.POST_TYPE_VIDEO,
+                 "health_mode": m.HEALTH_MODE_CARD,
                  "night_post": False, "auto_hide": True})
     m.save_accounts(rows)
     try:  # 同步台账
@@ -1617,6 +1620,29 @@ def dm_account_post_type(seq: int, value: str = "video"):
         raise HTTPException(500, "保存发布类型失败")
     return {"ok": True, "seq": seq, "post_type": ptype,
             "post_type_label": m.POST_TYPE_LABELS[ptype]}
+
+
+@app.api_route("/api/dymatrix/account/health-mode", methods=["GET", "POST"])
+def dm_account_health_mode(seq: int, value: str = "card"):
+    """设置账号夜间补健康分内容形式：
+    - card=知识卡（默认，养号素材库自产排版图，无商品/无购物车/不建千川）
+    - image=AI 商品图图文（每次全新批次 + sha256 去重）
+    - video=素材视频（限素材段=真实素材视频剪辑的商品）"""
+    m, acc = _get_acc(seq)
+    hm = m.normalize_health_mode(value)
+    if not m.set_health_mode(seq, hm):
+        raise HTTPException(500, "保存补健康分方式失败")
+    return {"ok": True, "seq": seq, "health_mode": hm,
+            "health_mode_label": m.HEALTH_MODE_LABELS[hm]}
+
+
+@app.get("/api/dymatrix/health-assets")
+def dm_health_assets():
+    """养号素材库（知识卡）概况：主题总数/已用/剩余、各领域进度。"""
+    sys.path.insert(0, DM_DIR)
+    import app_settings
+    import health_assets
+    return health_assets.summary(app_settings.load_config())
 
 
 @app.api_route("/api/dymatrix/account/plan-type", methods=["GET", "POST"])

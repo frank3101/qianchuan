@@ -30,6 +30,8 @@ from ledger import Ledger  # noqa: E402
 import steps.step0_fans as step0  # noqa: E402
 import steps.step1_publish as step1  # noqa: E402
 import steps.step1_image_post as step1i  # noqa: E402
+import steps.step1_card_post as step1c  # noqa: E402
+import health_assets  # noqa: E402
 import steps.step2_qianchuan as step2  # noqa: E402
 import steps.step3_hide as step3  # noqa: E402
 
@@ -524,6 +526,7 @@ _STEP_LABEL = {
     "step0_fans": "粉丝采集",
     "step1_publish": "抖音发布",
     "step1_image_publish": "图文发布",
+    "step1_card_publish": "知识卡发布",
     "step2_publish_plan": "千川建计划",
     "step2_pause_plan": "千川暂停",
     "step3_hide_video": "抖音设私密",
@@ -1580,21 +1583,47 @@ def _night_pick_product(prods, ledger, seq, picked_tonight, ptype):
     return random.choice(fresh_pool or pool)
 
 
-def run_night_health(seqs, cfg):
-    """每天 22:00（或企微菜单「健康分」确认后立即）：给已开启「夜间补发」的账号各发 1 条无购物车作品。
+def _night_done_today(ledger, seq):
+    """今天是否已成功发过夜间作品（视频/图文/知识卡都算，容器重启防重）。"""
+    hit = ledger.query(
+        "SELECT COUNT(*) FROM run_log WHERE seq=? AND "
+        "step IN ('step1_night_publish','step1_card_publish') AND ok=1 AND "
+        "detail NOT LIKE '[演练]%' AND "
+        "date(ts)=date('now','localtime')", (seq,))
+    return bool(hit and hit[0])
 
-    规则：
-      - 只处理账号管理里开启了「夜间补发」、且未封禁的账号（不再限健康分不足）；
-      - 选品绝不重复：跳过该账号历史发过的商品、今晚其他账号选过的商品，
-        优先全库从没被任何账号发过的商品；
-      - 按账号发布类型走：视频号=模板拼接真实素材视频段（不用图片兜底动画段）；
-        图文号=AI 重绘商品图，每次强制生成全新一套（标记 night 批次、白天也
-        不复用），生成后做 sha256 去重校验（与历史所有AI图/批次内都不许相同），
-        重复则重试，仍重复中止不发；
-      - 标题/文案 = 当天日期（YYYY-MM-DD），不带话题；
-      - 不挂购物车、不建千川计划；日志记在独立的 step1_night_publish，
-        不占购物车日/周配额、不算每日发布条数、不进待补建千川清单；
-      - 同一账号当天已成功发过则跳过（避免容器重启后重复触发）。
+
+def _night_publish_card(acc, ledger, cfg, pool):
+    """夜间补健康分 · 知识卡模式：选主题 → 生成 4 张知识卡 → 图文发布（不挂车）。"""
+    seq = acc["seq"]
+    root_dir = health_assets.root(cfg)
+    date_str = time.strftime("%Y-%m-%d")
+    month = int(time.strftime("%m"))
+    topic = health_assets.pick_topic(root_dir, seq, date_str, month=month)
+    if topic is None:
+        raise RuntimeError("养号主题池没有可用主题（未重复主题用尽或文案重复），不重复发")
+    run_cfg = json.loads(json.dumps(cfg))
+    run_cfg.setdefault("publish", {})["confirm"] = True
+    print(f"    选主题: {topic['id']} 《{topic.get('title')}》"
+          f"（{topic.get('domain')}）→ 4 张知识卡，标题=主题标题，不挂车直接发布")
+    with pool.session(acc) as page:
+        r = step1c.publish_card(page, acc, ledger, run_cfg, topic,
+                                root_dir=root_dir, date_str=date_str, dry=False)
+    print(f"    [完成] 账号{seq}: 知识卡 topic={r.get('topic')} vid={r.get('vid')} "
+          f"版式={r.get('variant')}")
+    return r
+
+
+def run_night_health(seqs, cfg):
+    """每晚 22:00 补健康分（无购物车作品）：每个开启「夜间补发」且未封禁的账号各发 1 条。
+
+    按账号「补健康分」形式（health_mode）分流：
+      - card（默认）：养号知识卡图文（4 张自产排版图，无商品/无购物车/不建千川），
+        主题全库唯一、版式 54 组合轮换、图片 sha256 去重、文案相似度查重、
+        多账号随机错峰发布；
+      - image：AI 重绘商品图图文（每次强制全新批次 + sha256 去重）；
+      - video：模板拼接真实素材视频段（不用图片兜底动画段）。
+    同一账号当天已成功发过（夜间视频/图文/知识卡）则跳过（容器重启防重）。
     """
     try:
         accounts_mgr.ensure_account_flags()   # 旧数据一次性补齐账号级开关
@@ -1614,8 +1643,10 @@ def run_night_health(seqs, cfg):
     if not health:
         print("[夜间发布] 没有已开启「夜间补发」的账号")
         return
-    prods = scan_products()
-    if not prods:
+    need_products = any(accounts_mgr.health_mode(a) != accounts_mgr.HEALTH_MODE_CARD
+                        for a in health)
+    prods = scan_products() if need_products else []
+    if need_products and not prods:
         print("[夜间发布] 素材库没有可用商品（商品目录需含 视频-x.mp4）")
         return
     ledger = Ledger(cfg)
@@ -1624,21 +1655,38 @@ def run_night_health(seqs, cfg):
     pool = BrowserPool(cfg)
     ok_n = 0
     picked_tonight = set()   # 今晚已经选过的商品ID（多账号不撞品）
+    stagger_max = int(((cfg.get("card") or {}).get("stagger_max_sec", 180)) or 0)
     try:
+        first = True
         for acc in health:
             seq = acc["seq"]
-            print(f"=== 夜间发布 账号{seq} {acc.get('name', '')} ===")
+            hmode = accounts_mgr.health_mode(acc)
+            print(f"=== 夜间补健康分 账号{seq} {acc.get('name', '')} "
+                  f"方式={accounts_mgr.HEALTH_MODE_LABELS.get(hmode, hmode)} ===")
+            log_step = ("step1_card_publish" if hmode == accounts_mgr.HEALTH_MODE_CARD
+                        else "step1_night_publish")
             try:
-                hit = ledger.query(
-                    "SELECT COUNT(*) FROM run_log WHERE seq=? AND "
-                    "step='step1_night_publish' AND ok=1 AND "
-                    "date(ts)=date('now','localtime')", (seq,))
-                if hit and hit[0]:
+                if _night_done_today(ledger, seq):
                     print(f"    账号{seq} 今天已发过夜间作品，跳过（防重复）")
                     continue
+                # 账号之间随机错峰：发布节奏别扎堆（降低多账号批量同质特征）
+                if not first and stagger_max > 0:
+                    wait = random.randint(0, stagger_max)
+                    if wait >= 15:
+                        print(f"    [错峰] 随机等待 {wait} 秒后发布…")
+                        time.sleep(wait)
+                first = False
+                if hmode == accounts_mgr.HEALTH_MODE_CARD:
+                    _night_publish_card(acc, ledger, cfg, pool)
+                    ok_n += 1
+                    _notify_night_result(acc, True)
+                    continue
+                # ---- 商品型（image=AI 商品图 / video=素材视频） ----
                 run_cfg = json.loads(json.dumps(cfg))
                 run_cfg.setdefault("publish", {})["confirm"] = True
-                ptype = accounts_mgr.post_type(acc)
+                ptype = (accounts_mgr.POST_TYPE_IMAGE
+                         if hmode == accounts_mgr.HEALTH_MODE_IMAGE
+                         else accounts_mgr.POST_TYPE_VIDEO)
                 p = _night_pick_product(prods, ledger, seq, picked_tonight, ptype)
                 if p is None:
                     raise RuntimeError(
@@ -1664,7 +1712,7 @@ def run_night_health(seqs, cfg):
                 _notify_night_result(acc, True)
             except Exception as e:
                 try:
-                    ledger.log(seq, "step1_night_publish", False, str(e)[:300])
+                    ledger.log(seq, log_step, False, str(e)[:300])
                 except Exception:
                     pass
                 print(f"    [失败] 账号{seq}: {str(e)[:240]}")

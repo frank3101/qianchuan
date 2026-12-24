@@ -64,6 +64,7 @@ DEFAULT_PATHS = {
     "output_dir": "",        # 台账/导出/日志/截图 输出目录（空 = 程序目录）
     "browser_profile": "",   # Chrome 多账号用户数据目录（空 = 程序目录/browser_profiles）
     "lnk_dir": "",           # Chrome 多账号快捷方式目录（生成 accounts.json 用）
+    "health_assets_root": "",  # 养号素材库（知识卡）根目录，空 = /千川_免投流/养号素材
 }
 
 DEFAULT_AI = {
@@ -102,12 +103,19 @@ DEFAULT_IMAGE_AI = {
     "timeout": 180,
 }
 
+DEFAULT_CARD = {
+    "declaration": "无需标注",   # 知识卡自主声明（非AI生成图/非营销/非转载）
+    "tags_need": 2,             # 每条知识卡最多挂几个内容相关话题
+    "stagger_max_sec": 180,     # 夜间多账号随机错峰上限（秒），0=不错峰
+}
+
 DEFAULT_SETTINGS = {
     "version": VERSION,
     "paths": dict(DEFAULT_PATHS),
     "ai": dict(DEFAULT_AI),
     "content": dict(DEFAULT_CONTENT),
     "image_ai": dict(DEFAULT_IMAGE_AI),
+    "card": dict(DEFAULT_CARD),
 }
 
 # 常见 AI 服务商预设（OpenAI 兼容协议）
@@ -270,6 +278,7 @@ def load_config(cfg_file="config.json"):
     cfg["templates_root"] = pp.get("templates_root") or resolve(cfg.get("templates_root", ""))
     cfg["lnk_dir"] = pp.get("lnk_dir") or resolve(cfg.get("lnk_dir", ""))
     cfg["output_dir"] = pp.get("output_dir")
+    cfg["health_assets_root"] = pp.get("health_assets_root") or cfg.get("health_assets_root", "")
     cfg["browser_profile"] = pp.get("browser_profile")
     cfg["db_file"] = resolve(cfg.get("db_file") or "ledger.db", cfg["output_dir"])
     cfg["export_xlsx"] = resolve(cfg.get("export_xlsx") or "任务台账.xlsx",
@@ -278,6 +287,7 @@ def load_config(cfg_file="config.json"):
     # 文案/AI：settings 为主
     cfg["ai"] = dict(settings.get("ai") or {})
     cfg["image_ai"] = dict(settings.get("image_ai") or DEFAULT_IMAGE_AI)
+    cfg["card"] = dict(DEFAULT_CARD, **(settings.get("card") or {}))
     cfg["content"] = dict(settings.get("content") or {})
     cfg["settings"] = settings
     cfg["settings_file"] = settings_path()
