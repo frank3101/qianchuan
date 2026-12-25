@@ -18,8 +18,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import health_assets  # noqa: E402
-import step1_image_post as ip  # noqa: E402
-import step1_publish as sp  # noqa: E402
+# 与 run.py 保持一致用 steps 包路径导入，避免 step1_publish 被加载成两份
+from steps import step1_image_post as ip  # noqa: E402
+from steps import step1_publish as sp  # noqa: E402
 from tag_picker import pick_tag  # noqa: E402
 
 LOG_STEP = "step1_card_publish"

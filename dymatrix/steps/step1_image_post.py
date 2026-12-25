@@ -31,7 +31,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import agnes_img  # noqa: E402
 import product_meta  # noqa: E402
 from tag_picker import pick_tags  # noqa: E402
-import step1_publish as sp  # noqa: E402
+# 统一走 steps 包内同一模块对象（与 run.py 的 steps.step1_publish 一致），
+# 否则会出现两份 step1_publish，verify_hit / health_low_hit 状态各写各的互不可见
+from steps import step1_publish as sp  # noqa: E402
 
 IMAGE_POST_URL = ("https://creator.douyin.com/creator-micro/content/post/image"
                   "?enter_from=publish_page")

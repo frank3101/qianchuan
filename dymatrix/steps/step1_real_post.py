@@ -19,8 +19,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import health_assets  # noqa: E402
 import real_pool  # noqa: E402
-import step1_card_post as cp  # noqa: E402
-import step1_publish as sp  # noqa: E402
+# 与 run.py 保持一致用 steps 包路径导入，避免模块重复加载、状态互不可见
+from steps import step1_card_post as cp  # noqa: E402
+from steps import step1_publish as sp  # noqa: E402
 
 LOG_STEP = "step1_real_publish"
 S_TIMEOUT = sp.S_TIMEOUT
