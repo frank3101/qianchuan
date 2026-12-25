@@ -99,7 +99,7 @@ DEFAULT_IMAGE_AI = {
     "gen_count": 4,          # 每个商品生成几张 AI 图（发布时全部上传，图文共 4 张）
     "prompt": "",            # 留空=每次自动生成提示词（见下）；填了则所有图共用这一条
     "auto_prompt": True,     # 每次生成自动出 N 条互不相同的提示词（文本模型写场景，失败用内置模板）
-    "person_mode": "off",    # 人物出镜：off 纯商品静物 / hand 手部试用（不露脸）/ person 真人侧身背影试用
+    "person_mode": "hand",   # 人物出镜（默认开）：off 纯商品静物 / hand 手部试用（不露脸）/ person 真人侧身背影试用
     "max_retries": 4,
     "concurrency": 2,
     "timeout": 180,
@@ -311,7 +311,8 @@ def load_config(cfg_file="config.json"):
 
     # 文案/AI：settings 为主
     cfg["ai"] = dict(settings.get("ai") or {})
-    cfg["image_ai"] = dict(settings.get("image_ai") or DEFAULT_IMAGE_AI)
+    cfg["image_ai"] = dict(DEFAULT_IMAGE_AI,
+                           **(settings.get("image_ai") or {}))
     cfg["card"] = dict(DEFAULT_CARD, **(settings.get("card") or {}))
     cfg["real"] = dict(DEFAULT_REAL, **(settings.get("real") or {}))
     cfg["topics_gen"] = dict(DEFAULT_TOPICS_GEN,
