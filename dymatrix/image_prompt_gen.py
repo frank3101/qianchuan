@@ -263,6 +263,222 @@ POSE_DIRECTIONS = [
     "坐在床边把产品放在膝上",
 ]
 
+# ---- 品类→场景池约束（避免随机场景与商品不搭：锅刷出现在咖啡馆/草地、美妆出现在菜市场等） ----
+# 关键词顺序即优先级；只用于限制「场景/道具/氛围」的候选池，不改变保真与合规规则。
+_DOMAIN_KEYWORDS = [
+    ("beauty", [
+        "口红", "唇泥", "唇釉", "唇彩", "唇膏", "遮瑕", "眼线", "睫毛", "眉刀", "修眉",
+        "化妆", "美妆", "面膜", "面贴", "素颜霜", "隔离", "妆前", "粉底", "气垫", "散粉",
+        "腮红", "眼影", "高光", "修容", "卸妆", "洁面", "洗面", "精华", "乳液", "面霜",
+        "水乳", "护肤", "身体乳", "护手霜", "香水", "指甲", "美甲", "粉扑", "化妆棉",
+        "湿敷", "发夹", "抓夹", "发饰", "头绳", "发圈", "牙刷", "牙膏", "漱口", "洗发",
+        "护发", "沐浴", "脱毛", "剃毛", "刮毛", "美容", "补水", "防晒", "唇部",
+    ]),
+    ("kitchen", [
+        "锅刷", "刷锅", "锅铲", "锅具", "炒锅", "平底锅", "汤锅", "菜刀", "水果刀",
+        "削皮", "砧板", "案板", "菜板", "碗", "盘", "碟", "筷", "勺", "餐具", "厨具",
+        "水槽", "沥水", "保鲜膜", "保鲜袋", "保鲜盒", "密封袋", "厨房", "烘焙", "擀面",
+        "围裙", "隔热", "洗碗", "杯刷", "奶瓶刷", "茶具", "茶壶", "茶盘", "饭盒",
+        "调料", "调味", "油壶",
+        "米桶", "洗菜", "菜篮", "蒸笼", "煎蛋", "打蛋", "量杯", "漏斗", "锅盖",
+        "开瓶", "餐垫", "刀叉",
+    ]),
+    ("clean", [
+        "洗衣", "清洁", "去污", "去渍", "除垢", "漂白", "柔顺", "鞋油", "擦鞋", "洗鞋",
+        "干洗", "拖把", "抹布", "除尘", "除螨", "除味", "消毒", "洗洁", "漂洗",
+        "衣物清洁", "垃圾袋", "拖布", "扫把", "洗衣液", "洗衣粉", "皂",
+        "钢丝球", "清洁球", "海绵擦", "百洁布", "魔力擦",
+    ]),
+    ("food", [
+        "茶叶", "红茶", "绿茶", "花茶", "果茶", "调味", "调料", "酱油", "食醋", "白糖",
+        "红糖", "冰糖", "食盐", "食用盐", "食用油", "橄榄油", "辣椒", "花椒", "八角",
+        "桂皮", "孜然", "咖喱", "芥末", "鸡精", "味精", "蚝油", "番茄酱", "沙拉酱",
+        "蜂蜜", "坚果", "零食", "饼干", "糕点", "面包", "蛋糕", "糖果", "巧克力",
+        "麦片", "燕麦", "杂粮", "面粉", "淀粉", "粉条", "粉丝", "面条", "挂面", "米线",
+        "米粉", "豆皮", "腐竹", "豆干", "豆制品", "罐头", "榨菜", "泡菜", "咸菜",
+        "酱菜", "红枣", "枸杞", "木耳", "香菇", "紫菜", "海带", "牛肉", "猪肉", "鸡肉",
+        "羊肉", "鸭肉", "香肠", "火腿", "腊肉", "肉干", "鱼干", "虾皮", "水果", "苹果",
+        "橙子", "葡萄", "西瓜", "酸奶", "牛奶", "果汁", "饮料", "咖啡豆", "咖啡粉",
+        "速溶咖啡", "奶茶", "矿泉水", "气泡水", "苏打水", "白酒", "红酒", "啤酒",
+        "粮油", "方便速食", "速食", "自热", "调味料",
+    ]),
+    ("fashion", [
+        "腰带", "皮带", "腰链", "收腰", "帽子", "棒球帽", "鸭舌帽", "渔夫帽", "针织帽",
+        "围巾", "丝巾", "袜子", "短袜", "中筒袜", "长筒袜", "船袜", "丝袜", "手套",
+        "口罩", "面罩", "护膝", "护腕", "袖套", "耳钉", "耳环", "耳饰", "项链", "手链",
+        "戒指", "手镯", "胸针", "发箍", "发卡", "头饰", "配饰", "牛仔裤", "外套",
+        "卫衣", "衬衫", "T恤", "连衣裙", "半身裙", "裤", "睡衣", "家居服", "内衣",
+        "文胸", "背心", "吊带", "打底", "马甲", "冲锋衣", "防晒衣", "雨衣", "运动鞋",
+        "帆布鞋", "凉鞋", "拖鞋", "短靴", "长靴", "鞋垫", "鞋带",
+    ]),
+    ("stationery", [
+        "胶带", "笔", "本子", "笔记本", "日记本", "橡皮", "文具", "文件", "文件夹",
+        "档案袋", "便签", "贴纸", "书皮", "书签", "笔袋", "笔筒", "钢笔", "中性笔",
+        "铅笔", "圆珠笔", "荧光笔", "墨水", "尺子", "直尺", "三角尺", "圆规", "订书",
+        "回形针", "票夹", "画本", "画纸", "水彩", "彩铅", "蜡笔", "毛笔", "字帖",
+        "练习册",
+    ]),
+    ("pet", ["猫", "狗", "犬", "宠物", "猫粮", "狗粮", "猫砂", "猫抓板", "逗猫",
+             "遛狗", "牵绳"]),
+    ("sport", ["瑜伽", "健身", "运动", "哑铃", "拉力", "跳绳", "跑步", "篮球", "足球",
+               "羽毛球", "露营", "登山", "徒步", "骑行", "水壶", "护具", "泳", "钓鱼",
+               "户外"]),
+    ("home", [
+        "收纳", "置物", "衣架", "挂钩", "挂衣", "鞋架", "书架", "纸巾", "抽纸",
+        "卫生纸", "垃圾桶", "防尘", "防潮", "靠垫", "抱枕", "坐垫", "床垫", "被",
+        "枕头", "四件套", "床单", "被套", "毛巾", "浴巾", "地毯", "窗帘", "桌布",
+        "沙发", "遥控", "闹钟", "台灯", "小夜灯", "灯泡", "插座", "插排", "排插",
+        "充电", "数据线", "耳机", "手机支架", "雨伞", "杯子", "水杯", "保温杯",
+        "马桶", "椅子", "凳子", "整理", "打包", "搬家", "旅行", "洗漱", "镜子",
+        "梳子", "风扇", "加湿器", "暖手", "热水袋", "冰袋", "伞", "垃圾袋",
+    ]),
+]
+DOMAIN_LABELS = {
+    "kitchen": "厨房/餐厨用品",
+    "clean": "清洁洗护用品",
+    "beauty": "美妆个护",
+    "fashion": "服饰配饰",
+    "home": "家居日用/收纳",
+    "food": "食品饮料",
+    "stationery": "文具办公",
+    "pet": "宠物用品",
+    "sport": "运动户外",
+    "general": "日用百货",
+}
+# 每个品类允许的内置场景下标（SCENES）、文本模型场景类型下标（SCENE_TYPES）、
+# 主题下标（THEMES）与道具下标（PROPS）；未列出的品类用全量池。
+_DOMAIN_SCENES = {
+    "kitchen": [0, 2, 5, 7, 11, 13, 15, 20, 27, 34, 45],
+    "clean": [2, 7, 9, 11, 13, 20, 22, 27, 38, 43],
+    "beauty": [6, 8, 9, 10, 14, 15, 27, 29, 33, 35, 37, 43],
+    "fashion": [6, 8, 10, 14, 21, 27, 28, 29, 33, 35, 37, 43],
+    "home": [0, 2, 4, 6, 7, 8, 9, 10, 11, 13, 14, 20, 21, 22, 27, 29, 33, 34, 35,
+             37, 38, 39, 41, 42, 43, 47],
+    "food": [0, 1, 2, 5, 7, 11, 15, 18, 27, 32, 33, 34, 44, 45, 46],
+    "stationery": [6, 8, 10, 14, 19, 27, 33, 35, 40, 41, 43],
+    "pet": [4, 6, 8, 14, 26, 27, 29, 35, 37, 39, 43, 47],
+    "sport": [1, 4, 7, 12, 16, 17, 24, 25, 27, 30, 38, 43, 47],
+}
+_DOMAIN_SCENE_TYPES = {
+    "kitchen": [0, 1, 2, 16],
+    "clean": [1, 2, 6, 7, 16, 19],
+    "beauty": [3, 4, 5, 6, 7, 16, 17, 24],
+    "fashion": [3, 4, 5, 7, 16, 17, 18, 24],
+    "home": [0, 1, 3, 4, 5, 6, 7, 16, 17, 18, 19, 22, 24, 25],
+    "food": [0, 1, 9, 10, 11, 16, 22, 23, 26],
+    "stationery": [3, 4, 5, 7, 15, 16, 17, 24],
+    "pet": [3, 4, 5, 6, 7, 14, 16, 17, 24],
+    "sport": [7, 10, 11, 12, 13, 14, 16, 21, 27],
+}
+_DOMAIN_THEMES = {
+    "kitchen": [0, 3, 5, 6, 10, 11, 12, 15, 16, 17],
+    "clean": [1, 2, 5, 12, 13, 15, 16, 17],
+    "beauty": [0, 1, 3, 4, 5, 8, 13, 14, 15, 16, 17],
+    "fashion": [0, 1, 2, 5, 7, 13, 15, 16, 17],
+    "home": [0, 1, 2, 5, 6, 7, 12, 13, 14, 15, 16, 17],
+    "food": [0, 1, 3, 4, 5, 6, 8, 10, 11, 15, 16, 17],
+    "stationery": [0, 1, 4, 5, 7, 9, 15, 16, 17],
+    "pet": [0, 1, 5, 6, 8, 14, 16, 17],
+    "sport": [0, 1, 6, 7, 8, 12, 14, 16, 17],
+}
+_DOMAIN_PROPS = {
+    "kitchen": [0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 14, 15, 16, 22, 30, 35, 36, 38],
+    "clean": [1, 2, 4, 5, 8, 10, 14, 15, 16, 22, 24, 35, 36],
+    "beauty": [1, 2, 5, 7, 8, 10, 12, 14, 18, 20, 24, 25, 28, 36, 39],
+    "fashion": [2, 5, 7, 8, 13, 14, 18, 20, 23, 24, 25, 27, 29, 39],
+    "home": list(range(40)),
+    "food": [0, 1, 3, 4, 5, 8, 9, 10, 11, 14, 15, 16, 17, 19, 22, 28, 30, 35, 37, 38],
+    "stationery": [2, 3, 5, 8, 13, 14, 18, 20, 24, 27, 28, 29, 36, 39],
+    "pet": [2, 3, 6, 8, 14, 18, 20, 23, 27, 29, 31, 32, 33, 39],
+    "sport": [2, 5, 6, 8, 14, 18, 23, 28, 29, 31, 32, 33, 39],
+}
+_DOMAIN_SCENE_HINTS = {
+    "kitchen": "厨房台面、灶台、水槽边、餐桌、烘焙台等做饭吃饭的地方",
+    "clean": "洗衣房、浴室洗手台、卫生间、厨房水槽边、阳台洗衣区等需要清洁洗护的地方",
+    "beauty": "梳妆台、浴室洗手台、卧室床头、书桌、窗边等梳妆护肤的地方",
+    "fashion": "卧室、衣帽间、玄关、镜前、客厅、街拍或出行场景等穿戴搭配的地方",
+    "home": "客厅、卧室、书房、玄关、阳台、洗衣房、厨房等居家空间",
+    "food": "餐桌、厨房台面、茶室、野餐垫、露营桌、菜市场或便利店等吃喝/食材场景",
+    "stationery": "书桌、书房、教室、办公室、图书馆等学习办公的地方",
+    "pet": "客厅、阳台、宠物窝旁、户外遛宠等养宠场景",
+    "sport": "健身房、瑜伽垫、户外草地、公园、泳池、露营地、山野步道等运动户外场景",
+    "general": "与商品日常使用相符的生活场景",
+}
+# 人物出镜姿态池也按品类筛（避免厨房锅刷配「蹲在露营桌旁」、美妆配「厨房水槽边」）
+_DOMAIN_PERSON_POSES = {
+    "kitchen": [0, 1, 2, 8, 9],
+    "clean": [0, 1, 2, 4, 8, 9],
+    "beauty": [0, 2, 3, 4, 5, 9, 11],
+    "fashion": [0, 2, 3, 4, 5, 6, 9, 11],
+    "home": [0, 1, 2, 3, 4, 7, 8, 9, 11],
+    "food": [0, 1, 2, 3, 4, 5, 6, 7, 9, 11],
+    "stationery": [0, 2, 4, 9],
+    "pet": [0, 2, 4, 5, 6, 9],
+    "sport": [1, 2, 4, 5, 6, 7, 8, 9, 11],
+}
+_DOMAIN_POSE_DIRS = {
+    "kitchen": [0, 1, 2, 4, 7, 8, 9],
+    "clean": [0, 1, 2, 4, 7, 8, 9],
+    "beauty": [0, 1, 2, 3, 4, 5, 7, 8, 9],
+    "fashion": [0, 1, 2, 3, 4, 5, 7, 8, 9],
+    "home": [0, 1, 2, 3, 4, 7, 8, 9],
+    "food": list(range(10)),
+    "stationery": [0, 1, 2, 4, 8, 9],
+    "pet": list(range(10)),
+    "sport": list(range(10)),
+}
+
+
+def infer_domain(title):
+    """按商品标题关键词推断品类（用于约束随机场景池），识别不到返回 general。"""
+    s = str(title or "")
+    if not s:
+        return "general"
+    for dom, kws in _DOMAIN_KEYWORDS:
+        for k in kws:
+            if k in s:
+                return dom
+    return "general"
+
+
+def _pool_for(domain, key):
+    """取某品类的候选要素池；unknown/general 或空池回退全量池。"""
+    base = {"scenes": SCENES, "scene_types": SCENE_TYPES,
+            "themes": THEMES, "props": PROPS}[key]
+    table = {"scenes": _DOMAIN_SCENES, "scene_types": _DOMAIN_SCENE_TYPES,
+             "themes": _DOMAIN_THEMES, "props": _DOMAIN_PROPS}[key]
+    idx = table.get(domain)
+    if not idx:
+        return base
+    vals = [base[i] for i in idx if 0 <= i < len(base)]
+    return vals or base
+
+
+def _poses_for(domain):
+    idx = _DOMAIN_PERSON_POSES.get(domain)
+    if not idx:
+        return PERSON_POSES
+    vals = [PERSON_POSES[i] for i in idx if 0 <= i < len(PERSON_POSES)]
+    return vals or PERSON_POSES
+
+
+def _pose_dirs_for(domain):
+    idx = _DOMAIN_POSE_DIRS.get(domain)
+    if not idx:
+        return POSE_DIRECTIONS
+    vals = [POSE_DIRECTIONS[i] for i in idx if 0 <= i < len(POSE_DIRECTIONS)]
+    return vals or POSE_DIRECTIONS
+
+
+def _domain_constraint_line(title):
+    dom = infer_domain(title)
+    label = DOMAIN_LABELS.get(dom, DOMAIN_LABELS["general"])
+    hint = _DOMAIN_SCENE_HINTS.get(dom, _DOMAIN_SCENE_HINTS["general"])
+    return ("品类场景约束：这是「%s」类商品，场景与道具必须来自真实会用到它的日常环境（%s）；"
+            "每条的种子场景已按品类筛过，若某条种子与商品用途仍显得违和，请往该品类真实使用环境靠拢，"
+            "不要自行硬换到与本品类明显不搭的场所。" % (label, hint))
+
+
 # ---- 多套句式模板（内置兜底用，随机选一套、要素随机组合） ----
 _STILL_TEMPLATES = [
     "把产品放在{scene}，采用{angle}，{light}，整体呈现{tone}，{prop}自然点缀在画面边缘。",
@@ -486,12 +702,12 @@ def _pool_pick(pool, bucket, used):
     return v
 
 
-def _builtin_parts(mode, kind, used):
+def _builtin_parts(mode, kind, used, domain="general"):
     parts = {
-        "scene": _pool_pick(SCENES, "scene", used),
+        "scene": _pool_pick(_pool_for(domain, "scenes"), "scene", used),
         "angle": _pool_pick(ANGLES, "angle", used),
         "light": _pool_pick(LIGHTS, "light", used),
-        "prop": _pool_pick(PROPS, "prop", used),
+        "prop": _pool_pick(_pool_for(domain, "props"), "prop", used),
         "tone": _pool_pick(TONES, "tone", used),
         "detail": _pool_pick(DETAILS, "detail", used),
     }
@@ -499,7 +715,7 @@ def _builtin_parts(mode, kind, used):
         if mode == "hand":
             parts["act"] = _pool_pick(HAND_ACTIONS, "act", used)
         else:
-            parts["pose"] = _pool_pick(PERSON_POSES, "pose", used)
+            parts["pose"] = _pool_pick(_poses_for(domain), "pose", used)
     return parts
 
 
@@ -511,12 +727,13 @@ def _render_builtin(parts, mode, kind):
     return random.choice(tpls).format(**parts)
 
 
-def _builtin_desc(mode, kind):
+def _builtin_desc(mode, kind, domain="general"):
     """单条内置描述（无去重状态，供外部或测试直接调用）。"""
-    return _render_builtin(_builtin_parts(mode, kind, {}), mode, kind)
+    return _render_builtin(_builtin_parts(mode, kind, {}, domain), mode, kind)
 
 
-def _make_builtin(kind, count, mode, avoid, chosen, used=None, pack_n=0):
+def _make_builtin(kind, count, mode, avoid, chosen, used=None, pack_n=0,
+                  domain="general"):
     used = used if used is not None else {}
     out = []
     min_len = 35 if kind == "person" else 25
@@ -524,7 +741,7 @@ def _make_builtin(kind, count, mode, avoid, chosen, used=None, pack_n=0):
         desc = ""
         for _try in range(140):
             trial = {k: set(v) for k, v in used.items()}
-            parts = _builtin_parts(mode, kind, trial)
+            parts = _builtin_parts(mode, kind, trial, domain=domain)
             cand = _render_builtin(parts, mode, kind)
             if _accept(cand, avoid, chosen + out, min_len=min_len,
                        max_len=300, sim_limit=0.46, still=(kind != "person")):
@@ -532,7 +749,7 @@ def _make_builtin(kind, count, mode, avoid, chosen, used=None, pack_n=0):
                 used = trial       # 仅接受时才占用这批独有的要素
                 break
         if not desc:
-            desc = _builtin_desc(mode, kind)
+            desc = _builtin_desc(mode, kind, domain=domain)
         out.append(_to_item(desc, "builtin", person=(kind == "person"),
                             person_mode=(mode if kind == "person" else "off"),
                             pack_n=pack_n))
@@ -548,28 +765,34 @@ def builtin_prompts(n, avoid=None, title="", person_mode="off"):
     k = person_count_for(n, mode)
     used = {}
     pack_n = detect_pack_count(title)
-    out = _make_builtin("still", n - k, "off", avoid, [], used, pack_n=pack_n)
+    dom = infer_domain(title)
+    out = _make_builtin("still", n - k, "off", avoid, [], used, pack_n=pack_n,
+                        domain=dom)
     if k:
-        out += _make_builtin("person", k, mode, avoid, out, used, pack_n=pack_n)
+        out += _make_builtin("person", k, mode, avoid, out, used, pack_n=pack_n,
+                             domain=dom)
     return out
 
 
 # ---------------------------------------------------------------- 随机构思种子
-def _make_seeds(n, mode="off", k=0):
-    """为一批 n 条描述生成随机创作种子（前 n-k 条静物，后 k 条人物）。"""
+def _make_seeds(n, mode="off", k=0, title=""):
+    """为一批 n 条描述生成随机创作种子（前 n-k 条静物，后 k 条人物）。
+    场景类型/主题/道具按商品品类筛选（title 推断），避免场景与品类不搭。"""
     n = max(0, int(n or 0))
     k = max(0, min(int(k or 0), n))
     mode = normalize_person_mode(mode)
     still_n = n - k
+    dom = infer_domain(title)
     d = {
-        "theme": _sample(THEMES, n),
-        "scene_type": _sample(SCENE_TYPES, n),
+        "theme": _sample(_pool_for(dom, "themes"), n),
+        "scene_type": _sample(_pool_for(dom, "scene_types"), n),
         "time": _sample(TIMES, n),
         "shot": _sample(SHOT_STYLES, n),
         "color": _sample(COLOR_MOODS, n),
-        "prop": _sample(PROPS, n),
+        "prop": _sample(_pool_for(dom, "props"), n),
         "detail": _sample(DETAILS, n),
-        "pdir": _sample(ACTION_DIRECTIONS if mode == "hand" else POSE_DIRECTIONS, k),
+        "pdir": _sample(ACTION_DIRECTIONS if mode == "hand"
+                        else _pose_dirs_for(dom), k),
     }
     seeds = []
     for i in range(n):
@@ -595,7 +818,7 @@ def _seed_lines(title, seeds):
 
 # ---------------------------------------------------------------- 文本模型
 def _ai_still_prompt(title, n, avoid, seeds=None, pack_n=0):
-    seeds = seeds or _make_seeds(n)
+    seeds = seeds or _make_seeds(n, title=title)
     pack_n = int(pack_n or 0) or detect_pack_count(title)
     lines = [
         "你是电商视觉摄影指导。我要用图生图模型为下面这个商品生成 %d 张纯商品静物的带货图文配图，"
@@ -603,6 +826,7 @@ def _ai_still_prompt(title, n, avoid, seeds=None, pack_n=0):
     ]
     if title:
         lines.append("商品：%s" % title)
+        lines.append(_domain_constraint_line(title))
     if pack_n and int(pack_n) >= 2:
         lines.append("组合装：本商品是 %d 件组合装（参考图有 %d 件同款），画面里必须完整出现全部 %d 件、"
                      "保持同样的并排/成组样式，不要写成单件、也不要只描述其中一瓶。"
@@ -652,13 +876,14 @@ def _ai_person_prompt(title, n, avoid, mode, seeds=None, pack_n=0):
     else:
         how = ("画面中出现一位普通人（年轻男女皆可，衣着简约纯色、无品牌图案），以侧身、背影或半身入镜，"
                "自然地拿着或使用这个商品；不要出现正脸特写，不要看镜头，五官不清晰。")
-    seeds = seeds or _make_seeds(n, mode=mode, k=n)
+    seeds = seeds or _make_seeds(n, mode=mode, k=n, title=title)
     lines = [
         "你是电商视觉摄影指导。我要用图生图模型为下面这个商品生成 %d 张「有真人出镜使用」的"
         "带货图文配图，模型会严格保留商品本体、只更换拍摄画面。" % n,
     ]
     if title:
         lines.append("商品：%s" % title)
+        lines.append(_domain_constraint_line(title))
     if pack_n and int(pack_n) >= 2:
         lines.append("组合装：本商品是 %d 件组合装（参考图有 %d 件同款），画面里必须完整出现全部 %d 件、"
                      "保持同样的并排/成组样式；人物手部要一次拿住/托住整组 %d 件，"
@@ -775,7 +1000,7 @@ def build_prompts(cfg, prod_dir, pid, n, avoid=None, log=print, person=None):
         except Exception:
             ai_temp = 0.95
         ai_temp = max(ai_temp, 0.95)
-        seeds_all = _make_seeds(n, mode=mode, k=k)
+        seeds_all = _make_seeds(n, mode=mode, k=k, title=title)
 
         def _ai_batch(prompt_fn, need, is_person, seeds=None):
             got = []
@@ -832,13 +1057,14 @@ def build_prompts(cfg, prod_dir, pid, n, avoid=None, log=print, person=None):
         need_still = max(0, (n - k) - got_still)
         need_person = max(0, k - got_person)
         used = {}
+        dom = infer_domain(title)
         if need_still:
             out.extend(_make_builtin("still", need_still, "off", avoid, out, used,
-                                     pack_n=pack_n))
+                                     pack_n=pack_n, domain=dom))
         if need_person:
             out.extend(_make_builtin("person", need_person,
                                      mode if mode != "off" else "hand", avoid, out,
-                                     used, pack_n=pack_n))
+                                     used, pack_n=pack_n, domain=dom))
     # 顺序：纯商品静物在前、人物使用图在后（不足时同上补齐）
     stills = [x for x in out if not x.get("person")]
     persons = [x for x in out if x.get("person")]
