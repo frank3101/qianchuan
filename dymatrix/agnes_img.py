@@ -247,8 +247,18 @@ def ensure_ai_images(cfg, prod_dir, pid, count=None, prompt=None,
     if not str(keys or "").strip():
         raise RuntimeError("未配置 Agnes 商品图 AI 密钥（设置 → 商品图 AI → API Key）")
 
+    custom_prompt = params["prompt"]
+    auto_prompt = ia.get("auto_prompt", True)
+    if isinstance(auto_prompt, str):
+        auto_prompt = auto_prompt.strip().lower() not in ("0", "false", "no", "off", "")
+    # 这个商品历史上用过的画面描述（新批次自动避开，越用越不重复）
+    hist = [str(x) for x in (man.get("prompt_history") or []) if str(x or "").strip()]
+    say = print if verbose else (lambda *a, **k: None)
+
     attempts_total = (max(0, int(dedupe_retries)) + 1) if night else 1
     last_dup = ""
+    prompt_items = []
+    prompt_source = "custom" if custom_prompt else "builtin"
     for attempt in range(1, attempts_total + 1):
         bid = _next_batch_id(prod_dir, batches)
         out_dir = os.path.join(ai_dir, bid)
@@ -260,12 +270,45 @@ def ensure_ai_images(cfg, prod_dir, pid, count=None, prompt=None,
             print(f"    [AI图] 生成新批次 {bid}{who}{extra}：{n} 张变体"
                   f"（{params['model']} / {params['size']}）"
                   f" 原图={os.path.basename(orig)}…")
+
+        # ---- 每次生成自动出 n 条互不相同的提示词（文本模型现写场景，失败用内置模板）----
+        prompt_items = []
+        prompt_source = "custom" if custom_prompt else "builtin"
+        if not custom_prompt:
+            if auto_prompt:
+                try:
+                    import image_prompt_gen
+                    prompt_items = image_prompt_gen.build_prompts(
+                        cfg, prod_dir, pid, n, avoid=hist, log=say)
+                    prompt_source = ("ai" if any(x.get("source") == "ai"
+                                                 for x in prompt_items)
+                                     else "builtin")
+                except Exception as e:
+                    say(f"    [AI提示词] 自动生成失败（{str(e)[:140]}），改用内置模板")
+                    prompt_items = []
+            if not prompt_items:
+                try:
+                    import image_prompt_gen
+                    prompt_items = image_prompt_gen.builtin_prompts(n, avoid=hist)
+                except Exception as e:
+                    say(f"    [AI提示词] 内置模板不可用（{e}）")
+                    prompt_items = []
+            # 重试/后续批次都避开这次用过的画面
+            hist = hist + [x["desc"] for x in prompt_items if x.get("desc")]
+            if prompt_items:
+                say(f"    [AI提示词] 本批 {len(prompt_items)} 条互不相同"
+                    f"（来源：{'文本模型' if prompt_source == 'ai' else '内置模板'}）：")
+                for i, x in enumerate(prompt_items, 1):
+                    say(f"      {i}. {x['desc'][:72]}")
+        prompts_arg = [x["prompt"] for x in prompt_items] if prompt_items else None
+
         t0 = time.time()
         result, raw_paths = agnes_keypool_img2img(
             api_keys=keys,
             image_list=[orig],
             output_dir=out_dir,
-            prompt=params["prompt"],
+            prompt=custom_prompt,
+            prompts=prompts_arg,
             model=params["model"],
             size=params["size"],
             gen_count=n,
@@ -315,6 +358,17 @@ def ensure_ai_images(cfg, prod_dir, pid, count=None, prompt=None,
 
     rel_names = [os.path.relpath(p, ai_dir).replace("\\", "/") for p in paths]
     elapsed = round(time.time() - t0, 1)
+    # 每张成品图用了哪条提示词（按文件名对应，失败图不记）
+    prompt_map = {}
+    if prompt_items:
+        by_base = {}
+        for r in ((result or {}).get("results") or []):
+            if r.get("status") == "成功" and r.get("output_path") and r.get("prompt"):
+                by_base[os.path.basename(r["output_path"])] = r["prompt"]
+        for p in paths:
+            pr = by_base.get(os.path.basename(p), "")
+            if pr:
+                prompt_map[os.path.basename(p)] = pr
     batch = {
         "id": bid,
         "images": rel_names,
@@ -323,11 +377,18 @@ def ensure_ai_images(cfg, prod_dir, pid, count=None, prompt=None,
         "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "elapsed": elapsed,
         "ok": len(paths), "fail": max(0, n - len(paths)),
+        "prompt_source": prompt_source,
+        "prompts": prompt_map,
     }
     if night:
         batch["night"] = True
     batches.append(batch)
     man = dict(man or {})
+    hist_all = list(man.get("prompt_history") or [])
+    for x in prompt_items:
+        d = str(x.get("desc") or "").strip()
+        if d and d not in hist_all:
+            hist_all.append(d)
     man.update({
         "pid": str(pid),
         "sig": sig,
@@ -336,6 +397,7 @@ def ensure_ai_images(cfg, prod_dir, pid, count=None, prompt=None,
         "elapsed": elapsed,
         "ok": len(paths), "fail": max(0, n - len(paths)),
         "batches": batches,
+        "prompt_history": hist_all[-400:],
     })
     _save_manifest(prod_dir, man, verbose)
     if verbose:
@@ -350,9 +412,13 @@ def agnes_keypool_img2img(api_keys, image_list, output_dir, prompt: str = "",
                           gen_count: int = 1,
                           api_base: str = "https://api.agnes-ai.cn/v1",
                           max_retries: int = 4, concurrency: int = 1,
-                          timeout: int = 180) -> Tuple[Dict, List[str]]:
+                          timeout: int = 180, prompts=None) -> Tuple[Dict, List[str]]:
     """Agnes 密钥池批量图生图（原影刀函数核心逻辑）。
 
+    提示词优先级：
+      1. prompts 列表（每张变体一条独立提示词，带货图文自动生成用这个，差异最大）；
+      2. prompt 自定义提示词（所有变体共用）；
+      3. 都没有 → 内置多样化模板（场景/视角/光线/道具/色调 独立随机组合）。
     返回 (result, image_paths)：result 含 ok/status/total/input_count/gen_count/
     success_count/fail_count/results/key_stats/error；image_paths 为成功保存的图片路径。
     """
@@ -498,49 +564,28 @@ def agnes_keypool_img2img(api_keys, image_list, output_dir, prompt: str = "",
             len(pool), ", ".join(e["mask"] for e in pool), len(images)))
 
         # ---------- 【2】图片输入与提示词 ----------
-        _SCENES = [
-            "清晨阳光洒入的浅色木质餐桌，旁边摆放少量新鲜香草与亚麻餐巾",
-            "户外野餐草地，铺着格子野餐垫，背景是虚化的绿植与蓝天",
-            "现代简约的白色大理石厨房台面，后方是浅木色橱柜",
-            "靠窗的咖啡馆小圆桌，背景虚化暖色灯光与咖啡杯",
-            "带绿植的阳台小圆桌，自然光与柔和阴影",
-            "日式原木托盘，旁边有粗陶小碟与竹帘背景",
-            "暖色调的居家客厅茶几，背景是虚化的沙发与抱枕",
-            "浅灰色水泥台面，搭配金属餐具与极简道具",
-        ]
-        _ANGLES = [
-            "45度俯拍",
-            "略高于产品15度的斜前方视角",
-            "平视侧前方30度",
-            "近景微距特写，突出质感",
-            "高角度俯视并留出大面积环境空间",
-        ]
-        _LIGHTS = [
-            "清晨柔和自然窗光，冷调清新",
-            "午后暖色侧逆光，带明显高光与阴影",
-            "傍晚金色时刻暖光",
-            "室内影棚柔光箱均匀布光，浅色背景",
-            "阴天漫射光，低对比度高级感",
-        ]
-        _PROPS = ["新鲜香草", "粗陶餐具", "亚麻布", "木质托盘", "小碟蘸料", "简约玻璃杯"]
-        _offsets = [random.randrange(len(_SCENES)), random.randrange(len(_ANGLES)),
-                    random.randrange(len(_LIGHTS)), random.randrange(len(_PROPS))]
+        prompt_list = [str(x).strip() for x in (prompts or [])
+                       if str(x or "").strip()]
+        fallback_prompts = []
+        if not custom_prompt and not prompt_list:
+            # 没传提示词也没配自定义：用内置多样化模板，保证每张变体提示词都不同
+            try:
+                import image_prompt_gen
+                fallback_prompts = [x["prompt"] for x in
+                                    image_prompt_gen.builtin_prompts(gen_count)]
+            except Exception as e:
+                print(f"[提示词] 内置模板加载失败({e})，使用极简默认提示词")
+                fallback_prompts = [
+                    "基于输入的产品参考图重新拍摄生成一张电商产品图，严格保留产品本体外观不变，"
+                    "彻底更换背景场景、拍摄角度、光线和色调，画面干净真实，不要出现任何文字、水印。"
+                ]
 
         def _build_prompt(idx, variant=1):
+            if prompt_list:
+                return prompt_list[(variant - 1) % len(prompt_list)]
             if custom_prompt:
                 return custom_prompt
-            scene = _SCENES[(_offsets[0] + variant - 1) % len(_SCENES)]
-            angle = _ANGLES[(_offsets[1] + variant - 1) % len(_ANGLES)]
-            light = _LIGHTS[(_offsets[2] + variant - 1) % len(_LIGHTS)]
-            prop = _PROPS[(_offsets[3] + variant - 1) % len(_PROPS)]
-            return (
-                "请基于输入的产品参考图重新拍摄生成一张电商产品图，要求：\n"
-                "1. 严格保留参考图中产品的本体、款式造型、颜色、材质纹理、标识位置和核心卖点细节，不得改变产品外观，不得增减部件。\n"
-                "2. 彻底更换拍摄场景，把产品置于" + scene + "中，背景与道具全部重新布置，不得沿用参考图的背景。\n"
-                "3. 改变拍摄角度与构图，采用" + angle + "，产品在画面中的大小占比和摆放位置与参考图明显不同，可自然搭配" + prop + "作为环境点缀。\n"
-                "4. 改变光线与色调，采用" + light + "，重新安排高光与阴影方向，整体色温与明暗层次与参考图有明显差异。\n"
-                "5. 整体画面干净真实，商业摄影质感，产品主体清晰锐利，不要出现任何文字、水印、边框或拼贴。"
-            )
+            return fallback_prompts[(variant - 1) % len(fallback_prompts)]
 
         def _encode_local_image(path):
             if not os.path.isfile(path):
@@ -740,6 +785,7 @@ def agnes_keypool_img2img(api_keys, image_list, output_dir, prompt: str = "",
                 return item
 
             final_prompt = _build_prompt(idx, variant)
+            item["prompt"] = final_prompt
             body = {"model": model, "prompt": final_prompt, "n": 1,
                     "size": size, "image": image_ref}
             stem = _stem_of(src, idx)

@@ -781,19 +781,20 @@
         <span class="pill" style="flex:1">API Key 池（可多行/逗号分隔，轮询使用；留空=沿用已存，输入框不回显）<textarea id="imgai-keys" rows="2" placeholder="每行一个 Key（429 自动冷却换下一个）" style="width:100%;min-width:280px"></textarea></span>
       </div>
       <div class="pillrow" style="margin-top:8px">
-        <span class="pill" style="flex:1">重绘提示词（留空=用默认提示词）<textarea id="imgai-prompt" rows="2" placeholder="留空使用默认提示词" style="width:100%;min-width:280px"></textarea></span>
+        <span class="pill" style="flex:1">固定提示词（留空=每次自动生成多样化提示词）<textarea id="imgai-prompt" rows="2" placeholder="留空即可：每次生成时自动写 N 条互不相同的场景提示词（场景/视角/光线/色调/道具都不一样）；填了就所有图共用这一条" style="width:100%;min-width:280px"></textarea></span>
       </div>
       <div class="pillrow" style="margin-top:8px">
         <span class="pill">重试次数 <input type="number" id="imgai-retries" min="0" max="10" style="width:64px"></span>
         <span class="pill">并发 <input type="number" id="imgai-concurrency" min="1" max="8" style="width:64px"></span>
         <span class="pill">超时(秒) <input type="number" id="imgai-timeout" min="10" max="600" style="width:76px"></span>
+        <label style="display:flex;align-items:center;gap:4px;font-size:13px" title="每次生成商品图前，用文本模型现写 N 条互不相同的场景/视角/光线提示词（失败自动用内置多样化模板），并避开该商品历史用过的画面"><input type="checkbox" id="imgai-auto"> 每次自动生成提示词（更耐看、更不容易被判重复）</label>
         <label style="display:flex;align-items:center;gap:4px;font-size:13px"><input type="checkbox" id="imgai-enabled"> 启用</label>
       </div>
       <div class="pillrow" style="margin-top:8px">
         <button class="btn b" onclick="imgaiSave()">保存商品图 AI 配置</button>
         <span id="imgai-hint" style="font-size:12px;color:var(--sub);align-self:center"></span>
       </div>
-      <p class="desc" style="margin-top:6px">账号管理里把账号「发布类型」切为「图文」后，白天挂车发布和夜间补发都用这里的 AI 重绘商品图发抖音图文作品（白天图文作品与视频同流程：照常建千川计划、按自动暂停设置暂停、按账号开关设私密；夜间补健康分无购物车作品不建千川）。按账号分批缓存：每个账号首次发某商品自动生成自己的一套图（<b>多账号发同一商品各用各的图，不会重复</b>），同账号再次发布复用自己那套不重复扣费；<b>夜间补健康分图文每次都强制生成全新一套图并做去重校验（绝不复用白天/历史图，也不会与当夜其他号撞图）</b>，且选品跳过该账号发过的商品、不与当夜其他号撞品。换提示词/模型/张数会自动重新生成。原图保留在商品目录，AI 图存 ai_images/批次号/ 下。</p>
+      <p class="desc" style="margin-top:6px">账号管理里把账号「发布类型」切为「图文」后，带货图文发布用这里的 AI 重绘商品图发抖音图文作品（与视频同流程：照常建千川计划、按自动暂停设置暂停、按账号开关设私密）。按账号分批缓存：每个账号首次发某商品自动生成自己的一套图（<b>多账号发同一商品各用各的图，不会重复</b>），同账号再次发布复用自己那套不重复扣费。<b>每次生成自动出 4 条互不相同的提示词</b>（场景/视角/光线/色调/道具各不一样，并避开该商品历史用过的画面），文本模型不可用时自动用内置多样化模板兜底；同一批图里每张的提示词会记在 ai_images/_manifest.json 里可查。换提示词/模型/张数会自动重新生成。原图保留在商品目录，AI 图存 ai_images/批次号/ 下。</p>
     </div>
   </div>
 
@@ -2300,6 +2301,7 @@ async function loadImageAi(){
     $('imgai-size').value = r.size || '';
     $('imgai-count').value = r.gen_count || 4;
     $('imgai-prompt').value = r.prompt || '';
+    $('imgai-auto').checked = (r.auto_prompt !== false);
     $('imgai-retries').value = (r.max_retries !== undefined ? r.max_retries : 4);
     $('imgai-concurrency').value = (r.concurrency !== undefined ? r.concurrency : 2);
     $('imgai-timeout').value = (r.timeout !== undefined ? r.timeout : 180);
@@ -2319,6 +2321,7 @@ async function imgaiSave(){
     size: $('imgai-size').value.trim(),
     gen_count: +$('imgai-count').value || 4,
     prompt: $('imgai-prompt').value.trim(),
+    auto_prompt: $('imgai-auto').checked,
     max_retries: +$('imgai-retries').value || 0,
     concurrency: +$('imgai-concurrency').value || 2,
     timeout: +$('imgai-timeout').value || 180,

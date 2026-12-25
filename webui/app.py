@@ -1039,6 +1039,7 @@ _IMAGE_AI_DEFAULT = {
     "size": "1080x1920",
     "gen_count": 4,
     "prompt": "",
+    "auto_prompt": True,
     "max_retries": 4,
     "concurrency": 2,
     "timeout": 180,
@@ -1072,6 +1073,7 @@ class ImageAiReq(BaseModel):
     size: Optional[str] = None
     gen_count: Optional[int] = None
     prompt: Optional[str] = None
+    auto_prompt: Optional[bool] = None
     max_retries: Optional[int] = None
     concurrency: Optional[int] = None
     timeout: Optional[int] = None
@@ -1109,6 +1111,8 @@ def dym_image_ai_save(r: ImageAiReq):
         ia["gen_count"] = int(r.gen_count)
     if r.prompt is not None:
         ia["prompt"] = r.prompt.strip()
+    if r.auto_prompt is not None:
+        ia["auto_prompt"] = bool(r.auto_prompt)
     if r.max_retries is not None:
         if not (0 <= int(r.max_retries) <= 10):
             raise HTTPException(400, "max_retries 需在 0~10 之间")
