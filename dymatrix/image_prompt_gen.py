@@ -8,10 +8,16 @@
       前缀：严格保留参考图产品本体/款式/颜色/材质/标识/细节，不得改变外观、增减部件
       后缀：画面干净真实、商业摄影质感、不出现文字/水印/边框/拼贴/二维码/品牌 logo
     这样模型只负责「换画面」，商品保真和合规约束由代码兜底。
+  - 可选「人物出镜」（image_ai.person_mode）：
+      off    纯商品静物（不出现任何人物）；
+      hand   每批约一半为「手部局部出镜使用商品」（手/手腕/小臂，不露脸）；
+      person 每批约一半为「真人侧身/背影/半身出镜使用商品」（不露正脸、不看镜头）；
+    人物图放在纯商品图之后；人物只作陪衬，提示词强约束不遮挡商品、不露正脸、
+    五指完整比例正常、不写功效承诺；人物图多套一条 PERSON_RULES 规则。
   - 同一批 n 条之间、以及与这个商品历史用过的描述之间都做 2-gram Jaccard 查重，
     避免模型写出重复场景；
   - 文本模型不可用 / 生成失败 / 数量不够时，用内置多样化模板（场景×视角×光线×
-    道具×色调 独立随机组合 + 查重）补齐，保证永远有 n 条不同提示词。
+    道具×色调 独立随机组合 + 人物动作/姿态模板 + 查重）补齐，保证永远有 n 条不同提示词。
   - 用过的描述会记到 ai_images/_manifest.json 的 prompt_history（按商品），
     后续批次自动避开，越用场景越不重复。
 """
@@ -27,6 +33,21 @@ FIDELITY = ("基于输入的产品参考图重新拍摄生成一张电商产品�
             "款式造型、颜色、材质纹理、标识位置和核心卖点细节，不得改变产品外观、不得增减部件。")
 TAIL = ("整体画面干净真实，商业摄影质感，产品主体清晰锐利，"
         "不要出现任何文字、水印、边框、拼贴、二维码或品牌 logo。")
+
+PERSON_MODES = ("off", "hand", "person")
+PERSON_LABELS = {
+    "off": "关闭（纯商品静物）",
+    "hand": "手部试用（不露脸）",
+    "person": "真人试用（侧身/背影，不露正脸）",
+}
+PERSON_RULES = {
+    "hand": ("画面中人物仅手部/手腕/小臂局部出镜，不出现人脸、头部或身体其他部位；"
+             "手部五指完整、比例正常、动作自然，手部位于产品侧边或底部辅助，"
+             "不遮挡产品正面主体，产品完整清晰可见。"),
+    "person": ("画面中人物仅以侧身、背影或半身远景出镜，不出现正脸特写与清晰五官，"
+               "不看镜头、表情自然不夸张；手部五指完整、比例正常，自然使用商品但不遮挡"
+               "产品主体，产品完整清晰可见。"),
+}
 
 _EMOJI_RE = re.compile(
     "[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F\u2B00-\u2BFF]")
@@ -89,6 +110,28 @@ TONES = [
     "复古焦糖色调，温暖怀旧",
     "极简黑白灰，突出产品颜色",
 ]
+HAND_ACTIONS = [
+    "一只手从画面右侧自然伸入，手指轻握产品中部，做拿起展示的动作",
+    "双手在画面下方托着产品，一手扶稳产品、一手轻点产品正面做介绍动作",
+    "一只手握着产品、另一只手轻触产品边缘，像在展示产品细节",
+    "一只手握住产品，手腕微微转向镜头，让产品正面完整朝向画面",
+    "一只手刚把产品轻放在台面上，手指自然放松，像日常取用",
+    "一只手从侧边拿着产品递向镜头，手指放松不遮挡产品正面",
+    "双手手掌摊开，托着产品做刚拿起的动作，指甲干净整洁",
+    "一只手轻扶产品立在台面上，另一只手在旁做摆放整理动作",
+    "一只手握着产品靠近镜头，像正准备打开使用",
+    "一只手拿着产品，另一只手在旁拿着配套小道具，呈现日常使用中的瞬间",
+]
+PERSON_POSES = [
+    "一位年轻女性侧身坐在桌边，双手拿着产品低头看，露出侧脸轮廓但不看镜头",
+    "一位年轻男性站在厨房台面前，侧身操作产品，画面只拍到肩部以下与手部",
+    "一位女性背对镜头站在窗边，一手拿着产品，头发自然披肩",
+    "一位女性坐在沙发上，半身入镜，手里拿着产品放在膝上，头部微微偏向一侧",
+    "一位男性坐在书桌前，侧身拿着产品，脸部处于柔和阴影中不清晰",
+    "一位女性站在户外树荫下，侧前方半身构图，手拿产品自然展示，目光看向产品",
+    "一位年轻人从画面侧面走过，手里拿着产品，侧脸虚化不清晰",
+    "一位女性站在冰箱或货架前，伸手拿取产品，背侧身构图不露正脸",
+]
 
 
 # ---------------------------------------------------------------- 工具
@@ -119,15 +162,44 @@ def _clean_desc(s):
     return s
 
 
-def wrap_prompt(desc):
-    """画面描述 → 完整图生图提示词（保真前缀 + 画面描述 + 质量后缀）。"""
+def normalize_person_mode(v):
+    """人物出镜模式：off / hand（手部局部）/ person（真人侧身背影），未知回退 off。"""
+    s = str(v or "").strip().lower()
+    if s in ("hand", "手部", "手", "手部试用", "手部出镜", "手模"):
+        return "hand"
+    if s in ("person", "people", "human", "model", "real", "真人", "人物",
+             "真人试用", "人物出镜", "真人出镜", "半身"):
+        return "person"
+    return "off"
+
+
+def person_count_for(n, mode="off"):
+    """每批人物图张数：off=0；其余约一半（n=4→2、n=3→2、n=2→1、n=1→1）。"""
+    mode = normalize_person_mode(mode)
+    try:
+        n = int(n or 0)
+    except Exception:
+        n = 0
+    if mode == "off" or n <= 0:
+        return 0
+    if n == 1:
+        return 1
+    return max(1, (n + 1) // 2)
+
+
+def wrap_prompt(desc, person_mode="off"):
+    """画面描述 → 完整图生图提示词（保真前缀 + 画面描述 + 人物规则 + 质量后缀）。"""
     d = _clean_desc(desc).rstrip("。.;；")
-    return FIDELITY + "画面要求：" + d + "。" + TAIL
+    mode = normalize_person_mode(person_mode)
+    extra = (" " + PERSON_RULES[mode]) if mode in PERSON_RULES else ""
+    return FIDELITY + "画面要求：" + d + "。" + extra + TAIL
 
 
-def _to_item(desc, source):
+def _to_item(desc, source, person=False, person_mode="off"):
     d = _clean_desc(desc)
-    return {"prompt": wrap_prompt(d), "desc": d, "source": source}
+    mode = normalize_person_mode(person_mode) if person else "off"
+    return {"prompt": wrap_prompt(d, mode), "desc": d, "source": source,
+            "person": bool(person)}
 
 
 def _accept(desc, avoid, chosen, min_len=25, max_len=300, sim_limit=0.50):
@@ -143,36 +215,58 @@ def _accept(desc, avoid, chosen, min_len=25, max_len=300, sim_limit=0.50):
 
 
 # ---------------------------------------------------------------- 内置模板
-def builtin_prompts(n, avoid=None, title=""):
-    """内置模板生成 n 条互不重复的提示词，返回 [{prompt, desc, source}]。"""
-    n = max(1, min(9, int(n or 1)))
-    avoid = [str(x) for x in (avoid or []) if str(x or "").strip()]
+def _builtin_desc(mode, kind):
+    scene = random.choice(SCENES)
+    angle = random.choice(ANGLES)
+    light = random.choice(LIGHTS)
+    prop = random.choice(PROPS)
+    tone = random.choice(TONES)
+    if kind == "person":
+        if mode == "hand":
+            act = random.choice(HAND_ACTIONS)
+            return (f"把产品置于{scene}，画面中加入人物局部：{act}，采用{angle}，"
+                    f"搭配{prop}环境点缀，光线为{light}，整体{tone}，手部不遮挡产品正面")
+        pose = random.choice(PERSON_POSES)
+        return (f"把产品置于{scene}，{pose}，衣着简约纯色无品牌图案，采用{angle}，"
+                f"搭配{prop}环境点缀，光线为{light}，整体{tone}，"
+                f"人物仅作陪衬、产品完整清晰")
+    return (f"把产品置于{scene}，采用{angle}，自然搭配{prop}作为环境点缀，"
+            f"光线为{light}，整体{tone}，背景、道具、视角、光向和色调都与参考图明显不同")
+
+
+def _make_builtin(kind, count, mode, avoid, chosen):
     out = []
-    for _ in range(n):
+    for _ in range(max(0, int(count or 0))):
         desc = ""
         for _try in range(80):
-            scene = random.choice(SCENES)
-            angle = random.choice(ANGLES)
-            light = random.choice(LIGHTS)
-            prop = random.choice(PROPS)
-            tone = random.choice(TONES)
-            cand = (f"把产品置于{scene}，采用{angle}，自然搭配{prop}作为环境点缀，"
-                    f"光线为{light}，整体{tone}，背景、道具、视角、光向和色调都与参考图明显不同")
-            if _accept(cand, avoid, out, min_len=25, max_len=300, sim_limit=0.55):
+            cand = _builtin_desc(mode, kind)
+            if _accept(cand, avoid, chosen + out, min_len=25, max_len=300, sim_limit=0.55):
                 desc = cand
                 break
         if not desc:
-            desc = (f"把产品置于{random.choice(SCENES)}，采用{random.choice(ANGLES)}，"
-                    f"搭配{random.choice(PROPS)}，{random.choice(LIGHTS)}，"
-                    f"{random.choice(TONES)}")
-        out.append(_to_item(desc, "builtin"))
+            desc = _builtin_desc(mode, kind)
+        out.append(_to_item(desc, "builtin", person=(kind == "person"),
+                            person_mode=(mode if kind == "person" else "off")))
+    return out
+
+
+def builtin_prompts(n, avoid=None, title="", person_mode="off"):
+    """内置模板生成 n 条互不重复的提示词，返回 [{prompt, desc, source, person}]。
+    人物模式下：前 (n-人物张数) 条为纯商品静物，后若干条为人物使用图。"""
+    n = max(1, min(9, int(n or 1)))
+    avoid = [str(x) for x in (avoid or []) if str(x or "").strip()]
+    mode = normalize_person_mode(person_mode)
+    k = person_count_for(n, mode)
+    out = _make_builtin("still", n - k, "off", avoid, [])
+    if k:
+        out += _make_builtin("person", k, mode, avoid, out)
     return out
 
 
 # ---------------------------------------------------------------- 文本模型
-def _ai_desc_prompt(title, n, avoid):
+def _ai_still_prompt(title, n, avoid):
     lines = [
-        "你是电商视觉摄影指导。我要用图生图模型为下面这个商品生成 %d 张风格各异的带货图文配图，"
+        "你是电商视觉摄影指导。我要用图生图模型为下面这个商品生成 %d 张纯商品静物的带货图文配图，"
         "模型会严格保留商品本体、只更换拍摄画面。" % n,
     ]
     if title:
@@ -185,8 +279,47 @@ def _ai_desc_prompt(title, n, avoid):
         "1. 每条 50~140 个字，具体可拍（写出材质、颜色、摆件、时间感），不要空话。",
         "2. %d 条之间场景环境、拍摄视角、光线方向、色调氛围至少 3 项明显不同，"
         "不要用同一套布景换个说法。" % n,
-        "3. 真实生活化场景、干净整洁、适合竖屏 9:16 构图，产品是唯一主体。",
+        "3. 真实生活化场景、干净整洁、适合竖屏 9:16 构图，产品是唯一主体；"
+        "画面中不出现人物、手部或身体任何部位。",
         "4. 不要出现人物正脸、品牌名、促销文字、价格、医疗或夸大宣传用语。",
+        "只输出一个 JSON 字符串数组，例如 [\"第一条画面描述\", \"第二条画面描述\"]，"
+        "不要解释、不要 markdown 代码块。",
+    ]
+    if avoid:
+        recent = [str(x)[:60] for x in avoid[-12:]]
+        lines.append("这个商品以前用过的画面（新描述不要和它们雷同）：")
+        for x in recent:
+            lines.append("- " + x)
+    return "\n".join(lines)
+
+
+def _ai_person_prompt(title, n, avoid, mode):
+    if mode == "hand":
+        how = ("画面中只出现人物的手部/手腕/小臂局部，正在拿着、打开、试用或展示这个商品；"
+               "绝对不要出现人脸、头部、正脸或身体其他部位。")
+    else:
+        how = ("画面中出现一位普通人（年轻男女皆可，衣着简约纯色、无品牌图案），以侧身、背影或半身入镜，"
+               "自然地拿着或使用这个商品；不要出现正脸特写，不要看镜头，五官不清晰。")
+    lines = [
+        "你是电商视觉摄影指导。我要用图生图模型为下面这个商品生成 %d 张「有真人出镜使用」的"
+        "带货图文配图，模型会严格保留商品本体、只更换拍摄画面。" % n,
+    ]
+    if title:
+        lines.append("商品：%s" % title)
+    lines += [
+        "出镜方式：%s" % how,
+        "请给出 %d 条互相差异明显的画面描述，每条只写：场景环境、人物出镜部位/姿态与使用动作、"
+        "道具搭配、拍摄视角与构图、光线、色调氛围、画面风格。" % n,
+        "不要写保留商品外观之类的要求（系统会统一加），不要写文字/水印相关要求，不要写产品参数和功效。",
+        "硬性要求：",
+        "1. 每条 60~150 个字，具体可拍，不要空话。",
+        "2. %d 条之间场景环境、人物姿态或手部动作、拍摄视角、光线方向、色调氛围至少 4 项明显不同，"
+        "不要用同一套布景换个说法。" % n,
+        "3. 人物动作要符合这个商品的真实用法（如拿取、打开、挤压、倒出、手持展示、佩戴、摆放操作等），"
+        "自然克制、生活化、不夸张；产品完整可见且不被手部遮挡。",
+        "4. 真实生活化场景、干净整洁、适合竖屏 9:16 构图，产品是画面主体，人物只作陪衬。",
+        "5. 不要写具体明星/网红/真实身份，不要出现品牌名、促销文字、价格、医疗或夸大功效用语，"
+        "不要写使用效果承诺。",
         "只输出一个 JSON 字符串数组，例如 [\"第一条画面描述\", \"第二条画面描述\"]，"
         "不要解释、不要 markdown 代码块。",
     ]
@@ -235,9 +368,11 @@ def _extract_strings(text):
     return [str(x) for x in out if str(x or "").strip()]
 
 
-def build_prompts(cfg, prod_dir, pid, n, avoid=None, log=print):
+def build_prompts(cfg, prod_dir, pid, n, avoid=None, log=print, person=None):
     """为一个商品生成 n 条互不相同的图生图提示词。
-    返回 [{prompt, desc, source}]，source=ai（文本模型）/ builtin（内置模板兜底）。"""
+    返回 [{prompt, desc, source, person}]：source=ai（文本模型）/ builtin（内置模板兜底）。
+    person：off / hand / person；默认读 cfg["image_ai"]["person_mode"]。
+    人物模式下：先出纯商品静物（n-k 条），再出人物使用图（k 条，约一半）。"""
     try:
         n = max(1, min(9, int(n or 1)))
     except Exception:
@@ -250,26 +385,51 @@ def build_prompts(cfg, prod_dir, pid, n, avoid=None, log=print):
         title = ""
     if not title:
         title = os.path.basename(os.path.normpath(prod_dir or "")) or str(pid)
+    ia = (cfg or {}).get("image_ai") or {}
+    mode = normalize_person_mode(person if person is not None else ia.get("person_mode"))
+    k = person_count_for(n, mode)
     ai = (cfg or {}).get("ai") or {}
     out = []
     if ai and ai.get("enabled") is not False:
-        try:
-            timeout = int(ai.get("timeout") or 60) + 15
-            txt = knowledge_gen._call_ai(ai, _ai_desc_prompt(title, n, avoid),
-                                         timeout=max(30, timeout))
+        timeout = int(ai.get("timeout") or 60) + 15
+
+        def _ai_batch(prompt, need, is_person):
+            got = []
+            if need <= 0:
+                return got
+            try:
+                txt = knowledge_gen._call_ai(ai, prompt, timeout=max(30, timeout))
+            except Exception as e:
+                if log:
+                    log(f"    [AI提示词] 文本模型生成失败（{str(e)[:140]}）")
+                return got
             for raw in _extract_strings(txt):
                 desc = _clean_desc(raw)
-                if _accept(desc, avoid, out):
-                    out.append(_to_item(desc, "ai"))
-                if len(out) >= n:
+                min_len = 35 if is_person else 25
+                if _accept(desc, avoid, out + got, min_len=min_len):
+                    got.append(_to_item(desc, "ai", person=is_person,
+                                        person_mode=(mode if is_person else "off")))
+                if len(got) >= need:
                     break
-            if len(out) < n and log:
-                log(f"    [AI提示词] 文本模型给出 {len(out)}/{n} 条可用描述，其余用内置模板补齐")
-        except Exception as e:
-            if log:
-                log(f"    [AI提示词] 文本模型生成失败（{str(e)[:140]}），改用内置多样化模板")
+            return got
+
+        out.extend(_ai_batch(_ai_still_prompt(title, n - k, avoid), n - k, False))
+        if k > 0:
+            used = avoid + [x["desc"] for x in out]
+            out.extend(_ai_batch(_ai_person_prompt(title, k, used, mode), k, True))
+        if log and len(out) < n:
+            log(f"    [AI提示词] 文本模型给出 {len(out)}/{n} 条可用描述，其余用内置模板补齐")
     if len(out) < n:
-        out.extend(builtin_prompts(n - len(out),
-                                   avoid=avoid + [c["desc"] for c in out],
-                                   title=title))
-    return out[:n]
+        got_person = sum(1 for x in out if x.get("person"))
+        got_still = len(out) - got_person
+        need_still = max(0, (n - k) - got_still)
+        need_person = max(0, k - got_person)
+        if need_still:
+            out.extend(_make_builtin("still", need_still, "off", avoid, out))
+        if need_person:
+            out.extend(_make_builtin("person", need_person,
+                                     mode if mode != "off" else "hand", avoid, out))
+    # 顺序：纯商品静物在前、人物使用图在后（不足时同上补齐）
+    stills = [x for x in out if not x.get("person")]
+    persons = [x for x in out if x.get("person")]
+    return (stills + persons)[:n]

@@ -200,7 +200,18 @@ def ensure_ai_images(cfg, prod_dir, pid, count=None, prompt=None,
     if not orig:
         raise RuntimeError(f"商品主图缺失，无法 AI 生成商品图: {prod_dir}")
 
+    # 人物出镜模式：off=纯商品静物；hand=手部试用；person=真人侧身/背影试用
+    person_mode = "off"
+    try:
+        import image_prompt_gen
+        person_mode = image_prompt_gen.normalize_person_mode(ia.get("person_mode"))
+    except Exception:
+        person_mode = "off"
+
     params = _params_of(ia, n, prompt)
+    if person_mode != "off":
+        # 只有开启人物出镜才写进参数指纹：切换模式自动换批次，切回 off 仍能复用旧的纯商品批次
+        params["person_mode"] = person_mode
     sig = {"source": _img_fingerprint(orig), "params": params}
     ai_dir = ai_image_dir(prod_dir)
     man, batches = _load_batches(prod_dir)
@@ -283,7 +294,8 @@ def ensure_ai_images(cfg, prod_dir, pid, count=None, prompt=None,
                 try:
                     import image_prompt_gen
                     prompt_items = image_prompt_gen.build_prompts(
-                        cfg, prod_dir, pid, n, avoid=hist, log=say)
+                        cfg, prod_dir, pid, n, avoid=hist, log=say,
+                        person=person_mode)
                     prompt_source = ("ai" if any(x.get("source") == "ai"
                                                  for x in prompt_items)
                                      else "builtin")
@@ -293,17 +305,21 @@ def ensure_ai_images(cfg, prod_dir, pid, count=None, prompt=None,
             if not prompt_items:
                 try:
                     import image_prompt_gen
-                    prompt_items = image_prompt_gen.builtin_prompts(n, avoid=hist)
+                    prompt_items = image_prompt_gen.builtin_prompts(
+                        n, avoid=hist, person_mode=person_mode)
                 except Exception as e:
                     say(f"    [AI提示词] 内置模板不可用（{e}）")
                     prompt_items = []
             # 重试/后续批次都避开这次用过的画面
             hist = hist + [x["desc"] for x in prompt_items if x.get("desc")]
             if prompt_items:
+                nperson = sum(1 for x in prompt_items if x.get("person"))
                 say(f"    [AI提示词] 本批 {len(prompt_items)} 条互不相同"
-                    f"（来源：{'文本模型' if prompt_source == 'ai' else '内置模板'}）：")
+                    f"（来源：{'文本模型' if prompt_source == 'ai' else '内置模板'}"
+                    + (f"；人物出镜 {nperson} 张" if nperson else "") + "）：")
                 for i, x in enumerate(prompt_items, 1):
-                    say(f"      {i}. {x['desc'][:72]}")
+                    tag = " [人物出镜]" if x.get("person") else ""
+                    say(f"      {i}. {x['desc'][:72]}{tag}")
         prompts_arg = [x["prompt"] for x in prompt_items] if prompt_items else None
 
         t0 = time.time()
@@ -389,6 +405,7 @@ def ensure_ai_images(cfg, prod_dir, pid, count=None, prompt=None,
         "elapsed": elapsed,
         "ok": len(paths), "fail": max(0, n - len(paths)),
         "prompt_source": prompt_source,
+        "person_mode": person_mode,
         "prompts": prompt_map,
     }
     if night:

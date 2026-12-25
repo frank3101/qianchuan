@@ -1040,10 +1040,21 @@ _IMAGE_AI_DEFAULT = {
     "gen_count": 4,
     "prompt": "",
     "auto_prompt": True,
+    "person_mode": "off",
     "max_retries": 4,
     "concurrency": 2,
     "timeout": 180,
 }
+
+
+def _norm_person_mode(v):
+    s = str(v or "").strip().lower()
+    if s in ("hand", "手部", "手", "手部试用", "手部出镜", "手模"):
+        return "hand"
+    if s in ("person", "people", "human", "model", "real", "真人", "人物",
+             "真人试用", "人物出镜", "真人出镜", "半身"):
+        return "person"
+    return "off"
 
 
 def _image_ai_out(ia):
@@ -1052,6 +1063,7 @@ def _image_ai_out(ia):
     hints = [(k[:6] + "…" + k[-4:]) if len(k) > 12 else "已填" for k in keys]
     out = {k: ia.get(k, v) for k, v in _IMAGE_AI_DEFAULT.items()
            if k != "api_keys"}
+    out["person_mode"] = _norm_person_mode(ia.get("person_mode"))
     out.update({"has_keys": bool(keys), "keys_count": len(keys),
                 "keys_hint": hints, "settings_file": DYM_SETTINGS})
     return out
@@ -1074,6 +1086,7 @@ class ImageAiReq(BaseModel):
     gen_count: Optional[int] = None
     prompt: Optional[str] = None
     auto_prompt: Optional[bool] = None
+    person_mode: Optional[str] = None
     max_retries: Optional[int] = None
     concurrency: Optional[int] = None
     timeout: Optional[int] = None
@@ -1113,6 +1126,8 @@ def dym_image_ai_save(r: ImageAiReq):
         ia["prompt"] = r.prompt.strip()
     if r.auto_prompt is not None:
         ia["auto_prompt"] = bool(r.auto_prompt)
+    if r.person_mode is not None:
+        ia["person_mode"] = _norm_person_mode(r.person_mode)
     if r.max_retries is not None:
         if not (0 <= int(r.max_retries) <= 10):
             raise HTTPException(400, "max_retries 需在 0~10 之间")

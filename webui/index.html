@@ -776,6 +776,11 @@
         <span class="pill">模型 <input type="text" id="imgai-model" placeholder="agnes-image-2.5-flash" style="width:190px"></span>
         <span class="pill">尺寸 <input type="text" id="imgai-size" placeholder="1080x1920" style="width:100px"></span>
         <span class="pill">每个商品生成 <input type="number" id="imgai-count" min="1" max="9" value="4" style="width:64px"> 张</span>
+        <span class="pill" title="人物出镜：手部试用=只出手/手腕/小臂、不露脸；真人试用=侧身/背影/半身、不露正脸。开启后每批约一半人物使用图 + 一半纯商品静物图（纯商品图排前面）">人物出镜 <select id="imgai-person" style="width:auto">
+          <option value="off">关闭（纯商品静物）</option>
+          <option value="hand">手部试用（不露脸）</option>
+          <option value="person">真人试用（侧身/背影，不露正脸）</option>
+        </select></span>
       </div>
       <div class="pillrow" style="margin-top:8px">
         <span class="pill" style="flex:1">API Key 池（可多行/逗号分隔，轮询使用；留空=沿用已存，输入框不回显）<textarea id="imgai-keys" rows="2" placeholder="每行一个 Key（429 自动冷却换下一个）" style="width:100%;min-width:280px"></textarea></span>
@@ -794,7 +799,7 @@
         <button class="btn b" onclick="imgaiSave()">保存商品图 AI 配置</button>
         <span id="imgai-hint" style="font-size:12px;color:var(--sub);align-self:center"></span>
       </div>
-      <p class="desc" style="margin-top:6px">账号管理里把账号「发布类型」切为「图文」后，带货图文发布用这里的 AI 重绘商品图发抖音图文作品（与视频同流程：照常建千川计划、按自动暂停设置暂停、按账号开关设私密）。按账号分批缓存：每个账号首次发某商品自动生成自己的一套图（<b>多账号发同一商品各用各的图，不会重复</b>），同账号再次发布复用自己那套不重复扣费。<b>每次生成自动出 4 条互不相同的提示词</b>（场景/视角/光线/色调/道具各不一样，并避开该商品历史用过的画面），文本模型不可用时自动用内置多样化模板兜底；同一批图里每张的提示词会记在 ai_images/_manifest.json 里可查。换提示词/模型/张数会自动重新生成。原图保留在商品目录，AI 图存 ai_images/批次号/ 下。</p>
+      <p class="desc" style="margin-top:6px">账号管理里把账号「发布类型」切为「图文」后，带货图文发布用这里的 AI 重绘商品图发抖音图文作品（与视频同流程：照常建千川计划、按自动暂停设置暂停、按账号开关设私密）。按账号分批缓存：每个账号首次发某商品自动生成自己的一套图（<b>多账号发同一商品各用各的图，不会重复</b>），同账号再次发布复用自己那套不重复扣费。<b>每次生成自动出 4 条互不相同的提示词</b>（场景/视角/光线/色调/道具各不一样，并避开该商品历史用过的画面），文本模型不可用时自动用内置多样化模板兜底；同一批图里每张的提示词会记在 ai_images/_manifest.json 里可查。换提示词/模型/张数会自动重新生成。<b>可选「人物出镜」</b>：手部试用（只出手/手腕，不露脸）或真人试用（侧身/背影/半身，不露正脸），每批约一半人物使用图 + 一半纯商品静物图（纯商品图排前面）；人物仅作使用氛围陪衬、不遮挡商品正面，不写功效和效果承诺，避免被平台判定为 AI 冒充真人推荐或虚假使用效果。切换人物模式会自动换批次重新生成，切回关闭仍可复用原来的纯商品批次。原图保留在商品目录，AI 图存 ai_images/批次号/ 下。</p>
     </div>
   </div>
 
@@ -2302,6 +2307,7 @@ async function loadImageAi(){
     $('imgai-count').value = r.gen_count || 4;
     $('imgai-prompt').value = r.prompt || '';
     $('imgai-auto').checked = (r.auto_prompt !== false);
+    $('imgai-person').value = r.person_mode || 'off';
     $('imgai-retries').value = (r.max_retries !== undefined ? r.max_retries : 4);
     $('imgai-concurrency').value = (r.concurrency !== undefined ? r.concurrency : 2);
     $('imgai-timeout').value = (r.timeout !== undefined ? r.timeout : 180);
@@ -2322,6 +2328,7 @@ async function imgaiSave(){
     gen_count: +$('imgai-count').value || 4,
     prompt: $('imgai-prompt').value.trim(),
     auto_prompt: $('imgai-auto').checked,
+    person_mode: $('imgai-person').value,
     max_retries: +$('imgai-retries').value || 0,
     concurrency: +$('imgai-concurrency').value || 2,
     timeout: +$('imgai-timeout').value || 180,
