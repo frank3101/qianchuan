@@ -333,6 +333,13 @@ def ensure_ai_images(cfg, prod_dir, pid, count=None, prompt=None,
         if not paths:
             err = (result or {}).get("error") or "未知错误"
             raise RuntimeError(f"Agnes 生成商品图失败: {str(err)[:300]}")
+        if len(paths) < n:
+            # 429 限流/部分失败时绝不发布少图作品：要求图文固定 n 张，缺一张就整批作废
+            err = (result or {}).get("error") or ""
+            raise RuntimeError(
+                f"Agnes 生成商品图不足：仅成功 {len(paths)}/{n} 张"
+                + (f"（{str(err)[:160]}）" if err else "")
+                + "，已放弃该批次，稍后重试（不会发布缺图作品）")
         if night:
             # 硬校验：新图不能与任何历史 AI 图字节相同，批次内部也不能有重复图
             old_hashes = _all_image_hashes(ai_dir, exclude_dir=out_dir)
