@@ -209,6 +209,10 @@ def ensure_ai_images(cfg, prod_dir, pid, count=None, prompt=None,
         # 夜间批次（night=True）永不复用；night 模式也不复用任何已有批次
         if night or b.get("night"):
             return False
+        # 旧版批次（没有 prompt_source：用老固定模板出的图，变动性低）不再复用，
+        # 下次发布自动按新逻辑（每张独立自动提示词）重新生成一套
+        if not b.get("prompt_source"):
+            return False
         return (b.get("sig") or {}) == sig and len(_batch_paths(prod_dir, b)) >= n
 
     chosen = None
