@@ -55,8 +55,11 @@ PERSON_RULES = {
                "不看镜头、表情自然不夸张；手部五指完整、比例正常，自然使用商品但不遮挡"
                "产品主体，产品完整清晰可见。"),
 }
-STILL_RULES = ("画面中不得出现任何人物、人脸、五官、头发模特、手部或身体部位，"
-               "也不得出现人像海报或假人模特，只有产品和环境静物道具。")
+STILL_RULES = ("纯静物摄影：画面中只有产品与静物道具，产品独立静置在台面、托盘或环境道具上，"
+               "没有被任何人手持、托起、握住或触摸；不得出现任何人物、人脸、五官、头部、"
+               "头发模特、肩膀、躯干、手部、手指、手腕或身体任何部位，"
+               "也不得出现人像海报、假人模特或模特图。")
+STILL_TAIL = " 再次强调：这张图是纯商品静物图，无人物、无手部、无手指、无人像。"
 
 _EMOJI_RE = re.compile(
     "[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F\u2B00-\u2BFF]")
@@ -345,8 +348,10 @@ def wrap_prompt(desc, person_mode="off"):
     """画面描述 → 完整图生图提示词（保真前缀 + 画面描述 + 人物/静物规则 + 质量后缀）。"""
     d = _clean_desc(desc).rstrip("。.;；")
     mode = normalize_person_mode(person_mode)
-    extra = " " + (PERSON_RULES.get(mode) or STILL_RULES)
-    return FIDELITY + "画面要求：" + d + "。" + extra + TAIL
+    if mode == "off":
+        # 静物图：把「纯静物/无人物无手部」规则同时放在开头和结尾，避免图生图模型自动补人像或手部
+        return (FIDELITY + STILL_RULES + "画面要求：" + d + "。" + STILL_TAIL + TAIL)
+    return (FIDELITY + "画面要求：" + d + "。" + PERSON_RULES[mode] + TAIL)
 
 
 def _to_item(desc, source, person=False, person_mode="off"):
@@ -356,10 +361,30 @@ def _to_item(desc, source, person=False, person_mode="off"):
             "person": bool(person)}
 
 
-def _accept(desc, avoid, chosen, min_len=25, max_len=300, sim_limit=0.46):
+_STILL_PEOPLE_WORDS = [
+    "人物", "人像", "人脸", "模特", "博主", "女孩", "女生", "男孩", "男生",
+    "女性", "男性", "美女", "少女", "青年", "背影", "侧脸", "肩膀",
+    "手部", "手指", "手掌", "手腕", "双手", "单手", "手持", "手拿", "握着",
+    "拿着", "托着", "手",
+]
+_STILL_SAFE_WORDS = ["手工", "手冲", "手绘", "手写", "手册", "手机", "手作"]
+
+
+def _has_people(desc):
+    """描述里是否出现人物/手部（静物图里要拒绝，避免诱导模型画人像或手）。"""
+    d = str(desc or "")
+    for w in _STILL_SAFE_WORDS:
+        d = d.replace(w, "")
+    return any(w in d for w in _STILL_PEOPLE_WORDS)
+
+
+def _accept(desc, avoid, chosen, min_len=25, max_len=300, sim_limit=0.46,
+            still=False):
     if not (min_len <= len(desc) <= max_len):
         return False
     if any(w in desc for w in _BAD_WORDS):
+        return False
+    if still and _has_people(desc):
         return False
     if any(similarity(desc, x) >= sim_limit for x in avoid):
         return False
@@ -434,7 +459,7 @@ def _make_builtin(kind, count, mode, avoid, chosen, used=None):
             parts = _builtin_parts(mode, kind, trial)
             cand = _render_builtin(parts, mode, kind)
             if _accept(cand, avoid, chosen + out, min_len=min_len,
-                       max_len=300, sim_limit=0.46):
+                       max_len=300, sim_limit=0.46, still=(kind != "person")):
                 desc = cand
                 used = trial       # 仅接受时才占用这批独有的要素
                 break
@@ -676,20 +701,23 @@ def build_prompts(cfg, prod_dir, pid, n, avoid=None, log=print, person=None):
                     if log:
                         log(f"    [AI提示词] 文本模型生成失败（{str(e)[:140]}）")
                     break
+                parsed = _extract_strings(txt)
                 added = 0
-                for raw in _extract_strings(txt):
+                for raw in parsed:
                     desc = _clean_desc(raw)
                     min_len = 35 if is_person else 25
                     if _accept(desc, avoid + [x["desc"] for x in out], got,
-                               min_len=min_len, max_len=300, sim_limit=0.46):
+                               min_len=min_len, max_len=300, sim_limit=0.46,
+                               still=(not is_person)):
                         got.append(_to_item(desc, "ai", person=is_person,
                                             person_mode=(mode if is_person else "off")))
                         added += 1
                     if len(got) >= need:
                         break
                 seeds = None   # 补请求时重新随机抽一批种子
-                if added == 0:
-                    break
+                if added == 0 and tries < 2 and log:
+                    log(f"    [AI提示词] 文本模型本轮 {len(parsed)} 条描述未通过校验"
+                        f"（重复/长度/违禁词），换一批种子重试")
             return got
 
         out.extend(_ai_batch(
