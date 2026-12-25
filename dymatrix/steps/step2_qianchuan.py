@@ -2432,6 +2432,128 @@ def _confirm_publish_popup(page):
         return False
 
 
+# 「开启免直投，智能充值更省心…验证码将发送至百应管理员」勾选框：
+# 用户规则——所有号发布千川计划一律不勾（避免免直投/扣款授权）。
+_MZT_JS = r"""() => {
+  const norm = s => (s || '').replace(/\s+/g, '');
+  const vis = e => {
+    if (!e) return false;
+    const s = getComputedStyle(e);
+    if (s.display === 'none' || s.visibility === 'hidden') return false;
+    const r = e.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  };
+  const ANCHORS = ['开启免直投', '智能充值更省心', '免直投服务协议'];
+  const nodes = [...document.querySelectorAll('label,span,div,p')]
+    .filter(e => vis(e) && e.textContent && norm(e.textContent).length <= 300
+      && ANCHORS.some(k => norm(e.textContent).includes(k)));
+  if (!nodes.length) return 'absent';
+  nodes.sort((a, b) => (a.textContent || '').length - (b.textContent || '').length);
+  const read = cb => (cb ? (cb.checked ? 'checked' : 'unchecked') : '');
+  for (const txt of nodes) {
+    let node = txt;
+    for (let i = 0; i < 8 && node; i++) {
+      node = node.parentElement;
+      if (!node) break;
+      if (norm(node.textContent).length > 400) break;
+      const cb = node.querySelector('input[type=checkbox]');
+      if (cb) return read(cb);
+      const role = node.querySelector('[role=checkbox],[aria-checked]');
+      if (role) return role.getAttribute('aria-checked') === 'true'
+        ? 'checked' : 'unchecked';
+      const styled = node.querySelector('[class*=checkbox]');
+      if (styled) return /checked|is-check|selected/.test(styled.className || '')
+        ? 'checked' : 'unchecked';
+    }
+  }
+  return 'unknown';
+}"""
+
+_MZT_UNCHECK_JS = r"""() => {
+  const norm = s => (s || '').replace(/\s+/g, '');
+  const vis = e => {
+    if (!e) return false;
+    const s = getComputedStyle(e);
+    if (s.display === 'none' || s.visibility === 'hidden') return false;
+    const r = e.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  };
+  const ANCHORS = ['开启免直投', '智能充值更省心', '免直投服务协议'];
+  const nodes = [...document.querySelectorAll('label,span,div,p')]
+    .filter(e => vis(e) && e.textContent && norm(e.textContent).length <= 300
+      && ANCHORS.some(k => norm(e.textContent).includes(k)));
+  if (!nodes.length) return 'absent';
+  nodes.sort((a, b) => (a.textContent || '').length - (b.textContent || '').length);
+  for (const txt of nodes) {
+    let node = txt;
+    for (let i = 0; i < 8 && node; i++) {
+      node = node.parentElement;
+      if (!node) break;
+      if (norm(node.textContent).length > 400) break;
+      const cb = node.querySelector('input[type=checkbox]');
+      if (cb) {
+        if (!cb.checked) return 'already';
+        cb.click();
+        return 'clicked';
+      }
+      const role = node.querySelector('[role=checkbox],[aria-checked]');
+      if (role) {
+        if (role.getAttribute('aria-checked') !== 'true') return 'already';
+        role.click();
+        return 'clicked';
+      }
+      const styled = node.querySelector('[class*=checkbox]');
+      if (styled) {
+        if (!/checked|is-check|selected/.test(styled.className || ''))
+          return 'already';
+        styled.click();
+        return 'clicked';
+      }
+    }
+  }
+  return 'unknown';
+}"""
+
+
+def _uncheck_mianzhitou(page):
+    """发布计划前确保「开启免直投」不勾选（若被勾选则取消，仍勾着就拦住不发布）。"""
+    try:
+        st = page.evaluate(_MZT_UNCHECK_JS)
+    except Exception as e:
+        print(f"    [千川] 免直投勾选框检查失败（不阻塞发布）: {str(e)[:80]}")
+        return False
+    if st == "absent":
+        return False
+    if st == "already":
+        print("    [千川] 「开启免直投」未勾选（保持不勾）")
+        return True
+    if st == "unknown":
+        print("    [千川] 提示：页面有「开启免直投」文案但没定位到勾选框，"
+              "照常发布前请人工留意是否未勾选")
+        return False
+    if st == "clicked":
+        page.wait_for_timeout(350)
+        state = ""
+        try:
+            state = page.evaluate(_MZT_JS)
+        except Exception:
+            pass
+        if state == "checked":
+            # 再点一次兜底（自绘控件首击可能只触发 hover/动画）
+            try:
+                page.evaluate(_MZT_UNCHECK_JS)
+                page.wait_for_timeout(350)
+                state = page.evaluate(_MZT_JS)
+            except Exception:
+                pass
+        if state == "checked":
+            raise RuntimeError("发布前检查未通过：「开启免直投」仍为勾选状态，"
+                               "不发布（请检查千川页面勾选框）")
+        print("    [千川] 已取消勾选「开启免直投」（用户规则：所有号一律不勾）")
+        return True
+    return False
+
+
 def _publish_plan(page, title="", title_recheck=True):
     """点发布，30 秒内判定结果——被校验拦下立刻报错，绝不无限卡等。
 
@@ -2454,6 +2576,8 @@ def _publish_plan(page, title="", title_recheck=True):
     # 发布是不可逆动作，点之前把引导兜干净（新手引导常在「发布计划」
     # 旁边弹一个「点这里提交」的气泡，正好盖住按钮）
     guide_killer.watch(page, seconds=3)
+    # 用户规则：所有号发布千川计划都不勾「开启免直投」（智能充值/扣款授权）
+    _uncheck_mianzhitou(page)
     page.get_by_text("发布计划", exact=True).first.click(timeout=T)
     deadline = time.time() + 30
     while time.time() < deadline:

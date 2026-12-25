@@ -301,12 +301,15 @@ def _publish_one(page, account, ledger, cfg, product, used_vids=None,
     btn = page.locator("button[class*='primary'][class*='fixed']").last
     btn.wait_for(state="visible", timeout=S_TIMEOUT)
     before_url = page.url
+    sp.check_publish_verify(page, account, "图文作品", note=f"商品 {product['pid']}")
     btn.click(timeout=S_TIMEOUT)
     for _ in range(40):
         page.wait_for_timeout(1000)
+        sp.check_publish_verify(page, account, "图文作品", note=f"商品 {product['pid']}")
         if "/content/post/" not in page.url:
             break
     else:
+        sp.check_publish_verify(page, account, "图文作品", note=f"商品 {product['pid']}")
         raise RuntimeError(f"点击发布后未离开发布页，可能发布失败: {page.url}")
 
     vid = sp._grab_latest_vid(page, desc, exclude=used_vids)
@@ -363,6 +366,12 @@ def run(page, account, ledger, cfg, products, skip_cart=False):
             ledger.log(account["seq"], "step1_image_publish", False,
                        f"{p['pid']}: {e}")
             print(f"    [健康分不足] {p['pid']}: {str(e)[:200]}")
+            break
+        except sp.PublishVerifyError as e:
+            sp.verify_hit = True
+            ledger.log(account["seq"], "step1_image_publish", False,
+                       f"{p['pid']}: {e}")
+            print(f"    [需要验证码] {p['pid']}: {str(e)[:200]}")
             break
         except Exception as e:
             ledger.log(account["seq"], "step1_image_publish", False,

@@ -88,12 +88,16 @@ def publish_real(page, account, ledger, cfg, topic, gen, root_dir=None,
 
     btn = page.locator("button[class*='primary'][class*='fixed']").last
     btn.wait_for(state="visible", timeout=S_TIMEOUT)
+    _note = f"实拍主题 {topic.get('id')}"
+    sp.check_publish_verify(page, account, "实拍视频", note=_note)
     btn.click(timeout=S_TIMEOUT)
     for _ in range(40):
         page.wait_for_timeout(1000)
+        sp.check_publish_verify(page, account, "实拍视频", note=_note)
         if "/content/post/" not in page.url:
             break
     else:
+        sp.check_publish_verify(page, account, "实拍视频", note=_note)
         raise RuntimeError(f"点击发布后未离开发布页，可能发布失败: {page.url}")
 
     vid = ""

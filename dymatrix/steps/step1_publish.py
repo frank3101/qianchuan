@@ -26,6 +26,7 @@ import re
 import shutil
 import sqlite3
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -53,17 +54,21 @@ def title_gen_short(src):
 
 
 health_low_hit = False    # 本轮该号健康分不足/购物车配额已用完（run.py 检查）
+verify_hit = False        # 本轮该号发布触发手机验证码（已企微通知；run.py 检查）
+_VERIFY_ALERT_KEYS = set()   # 验证码企微去重：同号同类型一天只推一次
 
 
 def reset_health_low():
     """每个账号发布前重置健康分信号和通知去重（防跨账号污染）"""
-    global health_low_hit, _HEALTH_ALERT_SENT
+    global health_low_hit, verify_hit, _HEALTH_ALERT_SENT
     health_low_hit = False
     _HEALTH_ALERT_SENT = False
+    verify_hit = False
+    _VERIFY_ALERT_KEYS.clear()
 
 
 def run(page, account, ledger, cfg, products):
-    global health_low_hit
+    global health_low_hit, verify_hit
     results = []
     used_vids = set()   # 本次会话已抓到的作品ID：发布列表缓存时避免两个商品抓到同一个
     for p in products:
@@ -87,6 +92,13 @@ def run(page, account, ledger, cfg, products):
             ledger.log(account["seq"], "step1_publish", False,
                        f"{p['pid']}: {e}")
             print(f"    [健康分不足] {p['pid']}: {str(e)[:200]}")
+            break
+        except PublishVerifyError as e:
+            # 发布弹出手机验证码（已立即企微通知）：停止该号后续发布
+            verify_hit = True
+            ledger.log(account["seq"], "step1_publish", False,
+                       f"{p['pid']}: {e}")
+            print(f"    [需要验证码] {p['pid']}: {str(e)[:200]}")
             break
         except Exception as e:
             ledger.log(account["seq"], "step1_publish", False, f"{p['pid']}: {e}")
@@ -299,6 +311,116 @@ def _notify_health_low(account):
 class HealthLowError(RuntimeError):
     """账号健康分不足（购物车标签被禁用）：已企微通知，本轮该号停止发布；
     已发布作品的千川计划照常创建。"""
+
+
+# 发布时弹出手机验证码/安全验证：抖音常弹「身份验证 / 手机验证 / 请输入验证码」
+# 等浮层（或可见验证 iframe）。自动化无法替人收短信，必须立刻企微通知主人，
+# 并停止该号后续发布（否则每个商品都要白等 30~40s 超时再失败一遍）。
+_VERIFY_JS = r"""() => {
+  const vis = e => {
+    if (!e) return false;
+    const s = getComputedStyle(e);
+    if (s.display === 'none' || s.visibility === 'hidden'
+        || parseFloat(s.opacity || '1') === 0) return false;
+    const r = e.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  };
+  // 1) 可见的验证码 / 滑块 iframe（常驻的 0x0 无感 SDK 不算）
+  for (const f of document.querySelectorAll('iframe')) {
+    const r = f.getBoundingClientRect();
+    if (r.width > 150 && r.height > 100
+        && /verifycenter|captcha|verify|sec/i.test(f.src || '')) {
+      return '安全验证控件（iframe）';
+    }
+  }
+  // 2) 可见弹窗/浮层里的验证类文案（限短文本，避免整页正文误判）
+  const KW = /验证码|短信验证|手机验证|身份验证|安全验证|扫码验证|实名验证|完成验证|验证身份/;
+  const hits = [];
+  for (const e of document.querySelectorAll(
+      'div,section,dialog,form,p,span,label,button')) {
+    if (!vis(e)) continue;
+    const t = (e.innerText || '').replace(/\s+/g, ' ').trim();
+    if (!t || t.length > 180) continue;
+    if (!KW.test(t)) continue;
+    const r = e.getBoundingClientRect();
+    if (r.height < 14) continue;
+    hits.push(t);
+  }
+  if (hits.length) {
+    hits.sort((a, b) => b.length - a.length);
+    return hits[0].slice(0, 160);
+  }
+  // 3) 可见的验证码输入框（兜底）
+  for (const i of document.querySelectorAll('input')) {
+    if (!vis(i)) continue;
+    const ph = ((i.getAttribute('placeholder') || '') + ' '
+                + (i.getAttribute('aria-label') || '')).trim();
+    if (/验证码/.test(ph)) return ('验证码输入框：' + ph).slice(0, 80);
+  }
+  return '';
+}"""
+
+
+def detect_publish_verify(page):
+    """发布页是否弹出手机验证码/安全验证；命中返回可见提示文本，否则返回 ""。"""
+    try:
+        return str(page.evaluate(_VERIFY_JS) or "").strip()
+    except Exception:
+        return ""
+
+
+class PublishVerifyError(RuntimeError):
+    """发布时弹出手机验证码/安全验证：已企微通知，本轮停止该号继续发布。"""
+
+
+def _notify_verify_required(account, kind="作品", detail="", note=""):
+    """企业微信立即通知「xxx号发布需要手机验证码」；同号同类型一天只推一次。"""
+    seq = (account or {}).get("seq")
+    name = (account or {}).get("name") or f"{seq}号"
+    key = (time.strftime("%Y-%m-%d"), seq, kind)
+    if key in _VERIFY_ALERT_KEYS:
+        return False
+    _VERIFY_ALERT_KEYS.add(key)
+    lines = [f"🔐 {name}发布{kind}需要手机验证码"]
+    if detail:
+        lines.append(f"抖音弹窗提示：{detail[:160]}")
+    if note:
+        lines.append(str(note)[:120])
+    lines.append("→ 请尽快手动到电脑浏览器完成验证码验证；本轮已停止该号后续发布，"
+                 "已发布作品的千川计划照常创建")
+    try:
+        webui_dir = os.path.join(os.path.dirname(os.path.dirname(
+            os.path.dirname(os.path.abspath(__file__)))), "webui")
+        if webui_dir not in sys.path:
+            sys.path.insert(0, webui_dir)
+        import wecom
+        r = wecom.send_text("\n".join(lines))
+        print(f"    [企微] 验证码通知已推送: {r}")
+    except Exception as e:
+        print(f"    [企微] 验证码通知推送失败: {e}")
+    return True
+
+
+def check_publish_verify(page, account, kind="作品", note=""):
+    """点发布后每轮调用：检测到手机验证码弹窗 → 立即企微通知 + 抛 PublishVerifyError。"""
+    detail = detect_publish_verify(page)
+    if not detail:
+        return False
+    global verify_hit
+    verify_hit = True
+    seq = (account or {}).get("seq")
+    name = (account or {}).get("name") or f"{seq}号"
+    try:
+        shot = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            f"publish_verify_{seq or 0}.png")
+        page.screenshot(path=shot, full_page=False)
+        print(f"    [验证码] 截图: {shot}")
+    except Exception:
+        pass
+    _notify_verify_required(account, kind, detail, note)
+    raise PublishVerifyError(
+        f"账号{name}发布{kind}需要手机验证码（{detail[:100]}）"
+        f"→ 已通知企业微信，本轮停止该号后续发布")
 
 
 class HealthQuotaError(RuntimeError):
@@ -812,13 +934,16 @@ def _publish_one(page, account, ledger, cfg, product, used_vids=None,
     btn = page.locator("button[class*='primary'][class*='fixed']").last
     btn.wait_for(state="visible", timeout=S_TIMEOUT)
     before_url = page.url
+    check_publish_verify(page, account, "视频作品", note=f"商品 {product['pid']}")
     btn.click(timeout=S_TIMEOUT)
     # 发布成功：离开发布页（跳 content/upload 或 content/manage）
     for _ in range(30):
         page.wait_for_timeout(1000)
+        check_publish_verify(page, account, "视频作品", note=f"商品 {product['pid']}")
         if "/content/post/" not in page.url:
             break
     else:
+        check_publish_verify(page, account, "视频作品", note=f"商品 {product['pid']}")
         raise RuntimeError(f"点击发布后未离开发布页，可能发布失败: {page.url}")
 
     vid = _grab_latest_vid(page, desc, exclude=used_vids)

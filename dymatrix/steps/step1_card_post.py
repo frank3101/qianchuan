@@ -226,12 +226,16 @@ def publish_card(page, account, ledger, cfg, topic, root_dir=None, date_str=None
     btn = page.locator("button[class*='primary'][class*='fixed']").last
     btn.wait_for(state="visible", timeout=S_TIMEOUT)
     before_url = page.url
+    _note = f"知识卡主题 {topic.get('id')}"
+    sp.check_publish_verify(page, account, "知识卡图文", note=_note)
     btn.click(timeout=S_TIMEOUT)
     for _ in range(40):
         page.wait_for_timeout(1000)
+        sp.check_publish_verify(page, account, "知识卡图文", note=_note)
         if "/content/post/" not in page.url:
             break
     else:
+        sp.check_publish_verify(page, account, "知识卡图文", note=_note)
         raise RuntimeError(f"点击发布后未离开发布页，可能发布失败: {page.url}")
 
     vid = ""

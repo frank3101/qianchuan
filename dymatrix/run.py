@@ -785,6 +785,13 @@ def run_step(step_name, seqs, cfg, pid=None, day=None):
                                       "（健康分不足或购物车日/周配额已用完）；"
                                       "已发布作品的千川计划照常创建")
                                 break
+                            if getattr(step1, "verify_hit", False):
+                                # 发布弹出手机验证码（已立即企微通知）：停止该号
+                                # 继续发布/补发；已发成功的作品照常进阶段2
+                                print("    [发布验证] 本号发布时弹出手机验证码"
+                                      "（已通知企业微信）→ 停止该号继续发布/补发；"
+                                      "已发布作品的千川计划照常创建")
+                                break
                             if any(r.get("dry_run") for r in (r1 or [])):
                                 break        # 演练模式不补发
                             deficit = left - len(published)
