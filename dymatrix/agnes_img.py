@@ -201,12 +201,12 @@ def ensure_ai_images(cfg, prod_dir, pid, count=None, prompt=None,
         raise RuntimeError(f"商品主图缺失，无法 AI 生成商品图: {prod_dir}")
 
     # 人物出镜模式：off=纯商品静物；hand=手部试用；person=真人侧身/背影试用
-    person_mode = "off"
+    person_mode = "person"
     try:
         import image_prompt_gen
-        person_mode = image_prompt_gen.normalize_person_mode(ia.get("person_mode"))
+        person_mode = image_prompt_gen.normalize_person_mode(ia.get("person_mode") or "person")
     except Exception:
-        person_mode = "off"
+        person_mode = "person"
 
     params = _params_of(ia, n, prompt)
     if person_mode != "off":

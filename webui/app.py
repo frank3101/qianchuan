@@ -1040,7 +1040,7 @@ _IMAGE_AI_DEFAULT = {
     "gen_count": 4,
     "prompt": "",
     "auto_prompt": True,
-    "person_mode": "hand",
+    "person_mode": "person",
     "max_retries": 4,
     "concurrency": 2,
     "timeout": 180,

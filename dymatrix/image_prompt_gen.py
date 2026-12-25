@@ -12,7 +12,7 @@
     时段天气、镜头构图、主色氛围、点缀道具、细节灵感（人物模式下还有人物方向），
     并用更高的采样温度（约 0.95）生成；要求每条开头句式不同、禁止万能布景和空泛套话。
     文本模型返回不足时再补请求一次，还不够才用内置模板补齐。
-  - 「人物出镜」（image_ai.person_mode，默认 hand）：
+  - 「人物出镜」（image_ai.person_mode，默认 person）：
       off    纯商品静物（不出现任何人物）；
       hand   每批约一半为「手部局部出镜使用商品」（手/手腕/小臂，不露脸）；
       person 每批约一半为「真人侧身/背影/半身出镜使用商品」（不露正脸、不看镜头）；
@@ -1308,7 +1308,7 @@ def build_prompts(cfg, prod_dir, pid, n, avoid=None, log=print, person=None):
                                      pack_n=pack_n, domain=dom))
         if need_person:
             out.extend(_make_builtin("person", need_person,
-                                     mode if mode != "off" else "hand", avoid, out,
+                                     mode if mode != "off" else "person", avoid, out,
                                      used, pack_n=pack_n, domain=dom))
     # 顺序：纯商品静物在前、人物使用图在后（不足时同上补齐）
     stills = [x for x in out if not x.get("person")]
