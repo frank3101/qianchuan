@@ -343,24 +343,74 @@ def person_count_for(n, mode="off"):
     return max(1, (n + 1) // 2)
 
 
-def wrap_prompt(desc, person_mode="off"):
-    """画面描述 → 完整图生图提示词（保真前缀 + 画面描述 + 人物/静物规则 + 质量后缀）。"""
+_CN_DIGITS = {"一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5,
+              "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
+
+
+def _num_of_token(tok):
+    tok = str(tok or "").strip()
+    if tok.isdigit():
+        return int(tok)
+    if tok in _CN_DIGITS:
+        return _CN_DIGITS[tok]
+    if len(tok) == 2 and tok[0] == "十" and tok[1] in _CN_DIGITS:
+        return 10 + _CN_DIGITS[tok[1]]
+    return 0
+
+
+def detect_pack_count(title):
+    """从商品标题识别组合装件数（如「拍1发3」「3瓶装」「2件套」），识别不到返回 0。"""
+    s = str(title or "")
+    if not s:
+        return 0
+    num = r"[0-9一二两三四五六七八九十]+"
+    for pat, grp in (
+        (r"拍\s*" + num + r"\s*发\s*(" + num + r")", 1),
+        (r"(" + num + r")\s*(?:瓶|支|袋|盒|包|罐|条|片|粒|只|个|件|组)\s*(?:装|组合|套装|/|共)", 1),
+        (r"(" + num + r")\s*件套", 1),
+    ):
+        m = re.search(pat, s)
+        if m:
+            n = _num_of_token(m.group(grp))
+            if 2 <= n <= 9:
+                return n
+    return 0
+
+
+def pack_note(pack_n, person=False):
+    """组合装件数的硬性保真提示（标题能识别出件数时注入，避免模型把 N 件画成 1 件）。"""
+    try:
+        pack_n = int(pack_n or 0)
+    except Exception:
+        pack_n = 0
+    if pack_n < 2:
+        return ""
+    note = (f"本商品参考图是 {pack_n} 件组合装（{pack_n} 件同款产品一起出现），"
+            f"画面必须完整保留全部 {pack_n} 件及原有排列组合，绝不能少画、只画 1 件或拆成单件；")
+    if person:
+        note += f"人物出镜时手部必须一次性轻扶/托住整组 {pack_n} 件，不能只拿其中 1 件；"
+    return note
+
+
+def wrap_prompt(desc, person_mode="off", pack_n=0):
+    """画面描述 → 完整图生图提示词（保真前缀 + 组合装件数 + 画面描述 + 人物/静物规则 + 质量后缀）。"""
     d = _clean_desc(desc).rstrip("。.;；")
     mode = normalize_person_mode(person_mode)
+    pnote = pack_note(pack_n, person=(mode != "off"))
     if mode == "off":
         # 静物图：用不含「人物出镜/托住/轻拿」字样的保真前缀，纯静物规则前置 + 尾置强调，
         # 避免图生图模型被文字暗示自动补人像或手部
-        return (FIDELITY + PACK_RULE + STILL_RULES + "画面要求：" + d + "。"
+        return (FIDELITY + pnote + PACK_RULE + STILL_RULES + "画面要求：" + d + "。"
                 + STILL_TAIL + TAIL)
-    return (FIDELITY + PACK_RULE + PERSON_PACK_RULE + "画面要求：" + d + "。"
+    return (FIDELITY + pnote + PACK_RULE + PERSON_PACK_RULE + "画面要求：" + d + "。"
             + PERSON_RULES[mode] + TAIL)
 
 
-def _to_item(desc, source, person=False, person_mode="off"):
+def _to_item(desc, source, person=False, person_mode="off", pack_n=0):
     d = _clean_desc(desc)
     mode = normalize_person_mode(person_mode) if person else "off"
-    return {"prompt": wrap_prompt(d, mode), "desc": d, "source": source,
-            "person": bool(person)}
+    return {"prompt": wrap_prompt(d, mode, pack_n=pack_n), "desc": d,
+            "source": source, "person": bool(person)}
 
 
 _STILL_PEOPLE_WORDS = [
@@ -466,7 +516,7 @@ def _builtin_desc(mode, kind):
     return _render_builtin(_builtin_parts(mode, kind, {}), mode, kind)
 
 
-def _make_builtin(kind, count, mode, avoid, chosen, used=None):
+def _make_builtin(kind, count, mode, avoid, chosen, used=None, pack_n=0):
     used = used if used is not None else {}
     out = []
     min_len = 35 if kind == "person" else 25
@@ -484,7 +534,8 @@ def _make_builtin(kind, count, mode, avoid, chosen, used=None):
         if not desc:
             desc = _builtin_desc(mode, kind)
         out.append(_to_item(desc, "builtin", person=(kind == "person"),
-                            person_mode=(mode if kind == "person" else "off")))
+                            person_mode=(mode if kind == "person" else "off"),
+                            pack_n=pack_n))
     return out
 
 
@@ -496,9 +547,10 @@ def builtin_prompts(n, avoid=None, title="", person_mode="off"):
     mode = normalize_person_mode(person_mode)
     k = person_count_for(n, mode)
     used = {}
-    out = _make_builtin("still", n - k, "off", avoid, [], used)
+    pack_n = detect_pack_count(title)
+    out = _make_builtin("still", n - k, "off", avoid, [], used, pack_n=pack_n)
     if k:
-        out += _make_builtin("person", k, mode, avoid, out, used)
+        out += _make_builtin("person", k, mode, avoid, out, used, pack_n=pack_n)
     return out
 
 
@@ -542,14 +594,19 @@ def _seed_lines(title, seeds):
 
 
 # ---------------------------------------------------------------- 文本模型
-def _ai_still_prompt(title, n, avoid, seeds=None):
+def _ai_still_prompt(title, n, avoid, seeds=None, pack_n=0):
     seeds = seeds or _make_seeds(n)
+    pack_n = int(pack_n or 0) or detect_pack_count(title)
     lines = [
         "你是电商视觉摄影指导。我要用图生图模型为下面这个商品生成 %d 张纯商品静物的带货图文配图，"
         "模型会严格保留商品本体、只更换拍摄画面。" % n,
     ]
     if title:
         lines.append("商品：%s" % title)
+    if pack_n and int(pack_n) >= 2:
+        lines.append("组合装：本商品是 %d 件组合装（参考图有 %d 件同款），画面里必须完整出现全部 %d 件、"
+                     "保持同样的并排/成组样式，不要写成单件、也不要只描述其中一瓶。"
+                     % (int(pack_n), int(pack_n), int(pack_n)))
     lines += [
         "本批给每条画面分配了不同的创作种子，请按各自方向扩写成自然、具体、可直接拍摄的中文画面描述：",
     ]
@@ -582,8 +639,9 @@ def _ai_still_prompt(title, n, avoid, seeds=None):
     return "\n".join(lines)
 
 
-def _ai_person_prompt(title, n, avoid, mode, seeds=None):
+def _ai_person_prompt(title, n, avoid, mode, seeds=None, pack_n=0):
     mode = normalize_person_mode(mode)
+    pack_n = int(pack_n or 0) or detect_pack_count(title)
     if mode == "hand":
         how = ("画面中只出现人物的手部/手腕/小臂局部，正在拿着、打开、试用或展示这个商品；"
                "绝对不要出现人脸、头部、肩膀、躯干等身体其他部位。"
@@ -601,6 +659,11 @@ def _ai_person_prompt(title, n, avoid, mode, seeds=None):
     ]
     if title:
         lines.append("商品：%s" % title)
+    if pack_n and int(pack_n) >= 2:
+        lines.append("组合装：本商品是 %d 件组合装（参考图有 %d 件同款），画面里必须完整出现全部 %d 件、"
+                     "保持同样的并排/成组样式；人物手部要一次拿住/托住整组 %d 件，"
+                     "不能只拿其中 1 件，也不要写成单件。"
+                     % (int(pack_n), int(pack_n), int(pack_n), int(pack_n)))
     lines += [
         "出镜方式：%s" % how,
         "本批给每条画面分配了不同的创作种子，请按各自方向扩写成自然、具体、可直接拍摄的中文画面描述：",
@@ -702,6 +765,7 @@ def build_prompts(cfg, prod_dir, pid, n, avoid=None, log=print, person=None):
     ia = (cfg or {}).get("image_ai") or {}
     mode = normalize_person_mode(person if person is not None else ia.get("person_mode"))
     k = person_count_for(n, mode)
+    pack_n = detect_pack_count(title)
     ai = (cfg or {}).get("ai") or {}
     out = []
     if ai and ai.get("enabled") is not False:
@@ -740,7 +804,8 @@ def build_prompts(cfg, prod_dir, pid, n, avoid=None, log=print, person=None):
                                min_len=min_len, max_len=300, sim_limit=0.46,
                                still=(not is_person)):
                         got.append(_to_item(desc, "ai", person=is_person,
-                                            person_mode=(mode if is_person else "off")))
+                                            person_mode=(mode if is_person else "off"),
+                                            pack_n=pack_n))
                         added += 1
                     if len(got) >= need:
                         break
@@ -751,11 +816,13 @@ def build_prompts(cfg, prod_dir, pid, n, avoid=None, log=print, person=None):
             return got
 
         out.extend(_ai_batch(
-            lambda rem, used, sd: _ai_still_prompt(title, rem, used, seeds=sd),
+            lambda rem, used, sd: _ai_still_prompt(title, rem, used, seeds=sd,
+                                                   pack_n=pack_n),
             n - k, False, seeds_all[:n - k]))
         if k > 0:
             out.extend(_ai_batch(
-                lambda rem, used, sd: _ai_person_prompt(title, rem, used, mode, seeds=sd),
+                lambda rem, used, sd: _ai_person_prompt(title, rem, used, mode,
+                                                        seeds=sd, pack_n=pack_n),
                 k, True, seeds_all[n - k:]))
         if log and len(out) < n:
             log(f"    [AI提示词] 文本模型给出 {len(out)}/{n} 条可用描述，其余用内置模板补齐")
@@ -766,10 +833,12 @@ def build_prompts(cfg, prod_dir, pid, n, avoid=None, log=print, person=None):
         need_person = max(0, k - got_person)
         used = {}
         if need_still:
-            out.extend(_make_builtin("still", need_still, "off", avoid, out, used))
+            out.extend(_make_builtin("still", need_still, "off", avoid, out, used,
+                                     pack_n=pack_n))
         if need_person:
             out.extend(_make_builtin("person", need_person,
-                                     mode if mode != "off" else "hand", avoid, out, used))
+                                     mode if mode != "off" else "hand", avoid, out,
+                                     used, pack_n=pack_n))
     # 顺序：纯商品静物在前、人物使用图在后（不足时同上补齐）
     stills = [x for x in out if not x.get("person")]
     persons = [x for x in out if x.get("person")]
