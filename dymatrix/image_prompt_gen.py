@@ -49,6 +49,8 @@ PERSON_RULES = {
                "不看镜头、表情自然不夸张；手部五指完整、比例正常，自然使用商品但不遮挡"
                "产品主体，产品完整清晰可见。"),
 }
+STILL_RULES = ("画面中不得出现任何人物、人脸、五官、头发模特、手部或身体部位，"
+               "也不得出现人像海报或假人模特，只有产品和环境静物道具。")
 
 _EMOJI_RE = re.compile(
     "[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F\u2B00-\u2BFF]")
@@ -189,10 +191,10 @@ def person_count_for(n, mode="off"):
 
 
 def wrap_prompt(desc, person_mode="off"):
-    """画面描述 → 完整图生图提示词（保真前缀 + 画面描述 + 人物规则 + 质量后缀）。"""
+    """画面描述 → 完整图生图提示词（保真前缀 + 画面描述 + 人物/静物规则 + 质量后缀）。"""
     d = _clean_desc(desc).rstrip("。.;；")
     mode = normalize_person_mode(person_mode)
-    extra = (" " + PERSON_RULES[mode]) if mode in PERSON_RULES else ""
+    extra = " " + (PERSON_RULES.get(mode) or STILL_RULES)
     return FIDELITY + "画面要求：" + d + "。" + extra + TAIL
 
 
