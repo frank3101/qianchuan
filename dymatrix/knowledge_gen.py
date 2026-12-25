@@ -173,9 +173,15 @@ def validate_topic(raw, existing):
 
 
 # ---------------------------------------------------------------- 模型调用
-def _call_ai(ai, prompt, timeout=60):
-    """调用 OpenAI 兼容 chat/completions，支持 model + fallback_models 轮询。"""
+def _call_ai(ai, prompt, timeout=60, temperature=None):
+    """调用 OpenAI 兼容 chat/completions，支持 model + fallback_models 轮询。
+    temperature：可选覆盖本次采样温度（提示词创意生成用更高温度，默认仍读配置）。"""
     ai = ai or {}
+    try:
+        temp = float(ai.get("temperature") or 0.85) if temperature is None else float(temperature)
+    except Exception:
+        temp = 0.85
+    temp = max(0.0, min(1.0, temp))
     base = str(ai.get("api_base") or "").strip().rstrip("/")
     if not base:
         raise RuntimeError("AI 文本模型未配置接口地址（settings.ai.api_base）")
@@ -200,7 +206,7 @@ def _call_ai(ai, prompt, timeout=60):
                  "content": "你只输出 JSON，不要解释，不要 markdown 代码块。"},
                 {"role": "user", "content": prompt},
             ],
-            "temperature": float(ai.get("temperature") or 0.85),
+            "temperature": temp,
         }, ensure_ascii=False).encode("utf-8")
         headers = {"Content-Type": "application/json"}
         if key:
