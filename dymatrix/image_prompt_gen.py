@@ -572,7 +572,7 @@ def _ai_still_prompt(title, n, avoid, seeds=None):
         "7. 不要写保留商品外观之类的要求（系统会统一加），不要写文字/水印相关要求，"
         "不要写产品参数、品牌名、促销文字、价格、功效承诺或医疗或夸大宣传用语。",
         "只输出一个 JSON 字符串数组，例如 [\"第一条画面描述\", \"第二条画面描述\"]，"
-        "不要解释、不要 markdown 代码块。",
+        "数组里每个元素必须是一整段完整的中文字符串，不要拆成对象字段；不要解释、不要 markdown 代码块。",
     ]
     if avoid:
         recent = [str(x)[:50] for x in avoid[-20:]]
@@ -625,7 +625,7 @@ def _ai_person_prompt(title, n, avoid, mode, seeds=None):
         "不要写具体明星/网红/真实身份，不要出现品牌名、促销文字、价格、医疗或夸大功效用语，"
         "不要写使用效果承诺。",
         "只输出一个 JSON 字符串数组，例如 [\"第一条画面描述\", \"第二条画面描述\"]，"
-        "不要解释、不要 markdown 代码块。",
+        "数组里每个元素必须是一整段完整的中文字符串，不要拆成对象字段；不要解释、不要 markdown 代码块。",
     ]
     if avoid:
         recent = [str(x)[:50] for x in avoid[-20:]]
@@ -648,8 +648,18 @@ def _extract_strings(text):
                 if isinstance(x, str):
                     out.append(x)
                 elif isinstance(x, dict):
-                    out.append(str(x.get("desc") or x.get("prompt")
-                                   or x.get("description") or x.get("text") or ""))
+                    txt = str(x.get("desc") or x.get("prompt")
+                              or x.get("description") or x.get("text") or "")
+                    if not txt.strip():
+                        # 兼容模型按画面要素返回对象：{"场景环境":"…","道具搭配":"…",…}
+                        vals = []
+                        for k, v in x.items():
+                            if str(k).lower() in ("id", "index", "no", "num", "序号", "编号"):
+                                continue
+                            if isinstance(v, (str, int, float)) and str(v).strip():
+                                vals.append(str(v).strip())
+                        txt = "；".join(vals)
+                    out.append(txt)
         elif isinstance(d, dict):
             for k in ("prompts", "descs", "data", "items", "list"):
                 if isinstance(d.get(k), list):
