@@ -58,9 +58,9 @@ PERSON_RULES = {
     "hand": ("画面中人物仅手部/手腕/小臂局部出镜，不出现人脸、头部或身体其他部位；"
              "手部五指完整、比例正常、动作自然，手部位于产品侧边或底部辅助，"
              "不遮挡产品正面主体，产品完整清晰可见。"),
-    "person": ("画面中人物仅以侧身、背影或半身远景出镜，不出现正脸特写与清晰五官，"
-               "不看镜头、表情自然不夸张；手部五指完整、比例正常，自然使用商品但不遮挡"
-               "产品主体，产品完整清晰可见。"),
+    "person": ("画面中人物以侧身、背影或半身中景出镜，优先侧背影或低头侧脸，五官不清晰，"
+               "不出现正脸特写、不出现清晰五官的近景侧脸，不看镜头、表情自然不夸张；"
+               "手部五指完整、比例正常，自然使用商品但不遮挡产品主体，产品完整清晰可见。"),
 }
 STILL_RULES = ("纯静物摄影，画面中只有产品与静物道具：产品独立摆放在台面、托盘或开阔平面上，"
                "周围没有任何人、手、手指、手腕、手臂、脸部、身体部位、模特或人像海报。")
@@ -797,6 +797,29 @@ def _still_desc_ok(desc):
     return not any(w in str(desc or "") for w in _STILL_BAD_PLACEMENT)
 
 
+_PERSON_WORDS = [
+    "女性", "男性", "女生", "男生", "女孩", "男孩", "女子", "男子", "女士", "先生",
+    "姑娘", "小伙", "少女", "少年", "阿姨", "大叔", "小姐姐", "模特", "人物", "身影",
+]
+_HAND_ONLY_HINTS = ["一只手", "单手", "双手", "手部", "手腕", "手指", "掌心", "小臂"]
+
+
+def _person_desc_ok(desc, mode):
+    """人物出镜描述校验：person 必须写出完整人物（不能只写一只手拿产品）；
+    hand 不得出现人物/人脸/穿搭等会把人画进画面的写法。"""
+    d = str(desc or "")
+    mode = normalize_person_mode(mode)
+    if mode == "person":
+        if any(w in d for w in ("背影", "侧影", "侧身", "半身")):
+            return True
+        return any(w in d for w in _PERSON_WORDS)
+    if mode == "hand":
+        if any(w in d for w in _PERSON_WORDS):
+            return False
+        return not any(w in d for w in ("人脸", "正脸", "侧脸", "五官", "穿搭", "衣服", "发型", "长发", "短发"))
+    return True
+
+
 def _accept(desc, avoid, chosen, min_len=25, max_len=300, sim_limit=0.46,
             still=False, domain="general"):
     if not (min_len <= len(desc) <= max_len):
@@ -847,6 +870,8 @@ def _person_look(used):
     hair = _pool_pick(PERSON_HAIRS[gender], "p_hair", used)
     outfit = _pool_pick(PERSON_OUTFITS[gender], "p_outfit", used)
     color = _pool_pick(PERSON_COLORS, "p_color", used)
+    if gender == "男性" and color == "小碎花":
+        color = "浅卡其"
     expr = _pool_pick(PERSON_EXPRS, "p_expr", used)
     hold = _pool_pick(PERSON_HOLDS, "p_hold", used)
     who = f"{age}岁左右的{gender}，{face}，{hair}，穿{color}系{outfit}穿搭"
@@ -959,13 +984,17 @@ def _make_seeds(n, mode="off", k=0, title=""):
             genders = [random.choice(PERSON_GENDERS) for _ in range(k)]
             if k >= 2 and len(set(genders)) == 1 and random.random() < 0.6:
                 genders[0] = "男性" if genders[0] == "女性" else "女性"
+            p_colors = _sample(PERSON_COLORS, k)
+            for j, g in enumerate(genders):
+                if g == "男性" and p_colors[j] == "小碎花":
+                    p_colors[j] = random.choice(["浅卡其", "米白色", "深灰色", "藏青色", "橄榄绿"])
             d.update({
                 "p_gender": genders,
                 "p_age": _sample(PERSON_AGES, k),
                 "p_face": _sample(PERSON_FACES, k),
                 "p_hair": [random.choice(PERSON_HAIRS[g]) for g in genders],
                 "p_outfit": [random.choice(PERSON_OUTFITS[g]) for g in genders],
-                "p_color": _sample(PERSON_COLORS, k),
+                "p_color": p_colors,
                 "p_expr": _sample(PERSON_EXPRS, k),
                 "p_hold": _sample(PERSON_HOLDS, k),
             })
@@ -1078,7 +1107,8 @@ def _ai_person_prompt(title, n, avoid, mode, seeds=None, pack_n=0):
     else:
         how = ("画面中出现一位普通人，必须按该条种子「人物设定」里的性别、年龄、脸型、发型、"
                "穿搭风格与衣服色系、神态来写，以侧身、背影或半身入镜，自然地拿着或使用这个商品；"
-               "不要出现正脸特写，不要看镜头，五官不清晰；人物穿着简约日常、无品牌图案。")
+               "必须写成完整人物出镜（写出性别、年龄、发型、穿搭、姿态等），不能只写一只手或手部局部；"
+               "优先侧背影/低头侧脸，五官不清晰，不要出现正脸特写，不要看镜头；人物穿着简约日常、无品牌图案。")
     seeds = seeds or _make_seeds(n, mode=mode, k=n, title=title)
     lines = [
         "你是电商视觉摄影指导。我要用图生图模型为下面这个商品生成 %d 张「有真人出镜使用」的"
@@ -1239,6 +1269,8 @@ def build_prompts(cfg, prod_dir, pid, n, avoid=None, log=print, person=None):
                 for raw in parsed:
                     desc = _clean_desc(raw)
                     min_len = 35 if is_person else 25
+                    if is_person and not _person_desc_ok(desc, mode):
+                        continue
                     if _accept(desc, avoid + [x["desc"] for x in out], got,
                                min_len=min_len, max_len=300, sim_limit=0.46,
                                still=(not is_person), domain=dom):
