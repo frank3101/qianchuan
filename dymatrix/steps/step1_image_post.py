@@ -303,16 +303,23 @@ def _publish_one(page, account, ledger, cfg, product, used_vids=None,
     btn = page.locator("button[class*='primary'][class*='fixed']").last
     btn.wait_for(state="visible", timeout=S_TIMEOUT)
     before_url = page.url
-    sp.check_publish_verify(page, account, "图文作品", note=f"商品 {product['pid']}")
-    btn.click(timeout=S_TIMEOUT)
-    for _ in range(40):
-        page.wait_for_timeout(1000)
-        sp.check_publish_verify(page, account, "图文作品", note=f"商品 {product['pid']}")
-        if "/content/post/" not in page.url:
-            break
+    gate = sp._hold_gate(page, account, ledger, cfg, product, "图文作品", log_step)
+    if gate == "done":
+        pass      # 主人已在浏览器里自行点发布成功，页面已离开发布页
+    elif gate == "go":
+        sp._click_publish_wait_verify(page, account, ledger, cfg, product,
+                                      "图文作品", log_step, btn)
     else:
         sp.check_publish_verify(page, account, "图文作品", note=f"商品 {product['pid']}")
-        raise RuntimeError(f"点击发布后未离开发布页，可能发布失败: {page.url}")
+        btn.click(timeout=S_TIMEOUT)
+        for _ in range(40):
+            page.wait_for_timeout(1000)
+            sp.check_publish_verify(page, account, "图文作品", note=f"商品 {product['pid']}")
+            if "/content/post/" not in page.url:
+                break
+        else:
+            sp.check_publish_verify(page, account, "图文作品", note=f"商品 {product['pid']}")
+            raise RuntimeError(f"点击发布后未离开发布页，可能发布失败: {page.url}")
 
     vid = sp._grab_latest_vid(page, desc, exclude=used_vids)
     if vid:
@@ -374,6 +381,10 @@ def run(page, account, ledger, cfg, products, skip_cart=False):
             ledger.log(account["seq"], "step1_image_publish", False,
                        f"{p['pid']}: {e}")
             print(f"    [需要验证码] {p['pid']}: {str(e)[:200]}")
+            break
+        except sp.HoldTimeoutError as e:
+            # 人工确认模式：等待主人验证超时（未点发布/未等到结果），已企微通知
+            print(f"    [人工确认超时] {p['pid']}: {str(e)[:200]}")
             break
         except Exception as e:
             ledger.log(account["seq"], "step1_image_publish", False,

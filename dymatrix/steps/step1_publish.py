@@ -100,6 +100,10 @@ def run(page, account, ledger, cfg, products):
                        f"{p['pid']}: {e}")
             print(f"    [需要验证码] {p['pid']}: {str(e)[:200]}")
             break
+        except HoldTimeoutError as e:
+            # 人工确认模式：等待主人验证超时（未点发布/未等到结果），已企微通知
+            print(f"    [人工确认超时] {p['pid']}: {str(e)[:200]}")
+            break
         except Exception as e:
             ledger.log(account["seq"], "step1_publish", False, f"{p['pid']}: {e}")
             print(f"    [失败] {p['pid']}: {str(e)[:300]}")
@@ -421,6 +425,270 @@ def check_publish_verify(page, account, kind="作品", note=""):
     raise PublishVerifyError(
         f"账号{name}发布{kind}需要手机验证码（{detail[:100]}）"
         f"→ 已通知企业微信，本轮停止该号后续发布")
+
+
+# ---------- 发布前人工确认（一次性开关）：暂停在「发布」前等主人验证 ----------
+# 触发：在数据目录(output_dir，容器里 /data/dymatrix)放 hold_publish.json，
+#       如 {"seqs": [3]}（或 {"seqs": ["all"]}）。该号内容填好（标题/话题/挂车/
+#       声明）后不点发布，企微通知 + 每轮轮询，最多等 HOLD_WAIT_SEC：
+#         a) 主人在远程桌面(noVNC)自己点「发布」→ 页面离开发布页 → 视为成功继续收尾
+#         b) 主人验证/确认后写 publish_release_<seq>.txt（内容 go）→ 自动点发布
+#       点发布后若弹手机验证码：不再中止，企微通知后一直等主人完成验证；
+#       弹窗消失仍停在发布页 → 自动再点一次发布，直到离开发布页或超时。
+# 未放该文件时完全不影响原有自动流程（弹验证码仍按原逻辑通知并停止）。
+HOLD_WAIT_SEC = 40 * 60       # 发布前等主人验证/确认（秒）
+VERIFY_WAIT_SEC = 15 * 60     # 点发布后等主人完成手机验证（秒）
+_HOLD_FILE = "hold_publish.json"
+_RELEASE_TMPL = "publish_release_{seq}.txt"
+
+
+class HoldTimeoutError(RuntimeError):
+    """发布前人工确认 / 等待人工验证超时：未点发布或未等到发布结果。"""
+
+
+def _data_dir(cfg):
+    d = ((cfg or {}).get("output_dir")
+         or os.environ.get("DYM_DATA_DIR") or "/data/dymatrix")
+    try:
+        os.makedirs(d, exist_ok=True)
+    except Exception:
+        pass
+    return d
+
+
+def _wecom_send(lines):
+    """发企业微信文本通知（复用 webui/wecom.py，失败不影响主流程）"""
+    try:
+        webui_dir = os.path.join(os.path.dirname(os.path.dirname(
+            os.path.dirname(os.path.abspath(__file__)))), "webui")
+        if webui_dir not in sys.path:
+            sys.path.insert(0, webui_dir)
+        import wecom
+        r = wecom.send_text("\n".join(lines))
+        print(f"    [企微] 通知已推送: {r}")
+        return r
+    except Exception as e:
+        print(f"    [企微] 通知推送失败: {e}")
+        return None
+
+
+def _shot_page(page, cfg, name):
+    """截图到 <output_dir>/shots/，返回路径（失败返回空串）"""
+    try:
+        d = os.path.join(_data_dir(cfg), "shots")
+        os.makedirs(d, exist_ok=True)
+        p = os.path.join(d, name)
+        page.screenshot(path=p, full_page=False)
+        print(f"    [截图] {p}")
+        return p
+    except Exception:
+        return ""
+
+
+def _hold_seq_on(cfg, seq):
+    """hold_publish.json 里是否包含该账号（seq 或 all）"""
+    p = os.path.join(_data_dir(cfg), _HOLD_FILE)
+    if not os.path.exists(p):
+        return False
+    try:
+        d = json.load(open(p, encoding="utf-8"))
+    except Exception:
+        return False
+    seqs = d.get("seqs") if isinstance(d, dict) else d
+    if not isinstance(seqs, (list, tuple, set)):
+        return False
+    tags = [str(x).strip().lower() for x in seqs]
+    return "all" in tags or str(seq) in tags
+
+
+def _hold_seq_consume(cfg, seq):
+    """用掉该号的 hold 标记（从文件里删掉该号，空了删文件），返回剩余 seqs"""
+    p = os.path.join(_data_dir(cfg), _HOLD_FILE)
+    try:
+        d = json.load(open(p, encoding="utf-8"))
+    except Exception:
+        return []
+    seqs = list(d.get("seqs") if isinstance(d, dict) else (d or []))
+    left = [x for x in seqs if str(x).strip().lower() != str(seq)]
+    try:
+        if left:
+            if isinstance(d, dict):
+                d["seqs"] = left
+                json.dump(d, open(p, "w", encoding="utf-8"), ensure_ascii=False)
+            else:
+                json.dump(left, open(p, "w", encoding="utf-8"))
+        else:
+            os.remove(p)
+    except Exception as e:
+        print(f"    [人工确认] 清理 hold 标记失败: {e}")
+    return left
+
+
+def _hold_gate(page, account, ledger, cfg, product, kind, log_step):
+    """发布前人工确认闸门。
+    返回: "off"  未启用（走原有自动流程）
+          "done" 主人在浏览器里已自行发布成功（页面离开了发布页）
+          "go"   主人放行，调用方用 _click_publish_wait_verify 点发布并等验证
+    超时抛 HoldTimeoutError（未点发布，台账已记）。"""
+    seq = account.get("seq")
+    name = account.get("name") or f"{seq}号"
+    if not _hold_seq_on(cfg, seq):
+        return "off"
+    left = _hold_seq_consume(cfg, seq)
+    pid = (product or {}).get("pid", "")
+    rel = os.path.join(_data_dir(cfg), _RELEASE_TMPL.format(seq=seq))
+    try:
+        os.remove(rel)
+    except OSError:
+        pass
+    print(f"    [人工确认] {name} 内容已填好，暂不点发布，等主人验证"
+          f"（hold_publish.json 剩余: {left or '无'}）")
+    ledger.log(seq, log_step, True,
+               f"[待人工验证] {pid} 已填好待发布，未点发布，等待主人验证/确认")
+    shot = _shot_page(page, cfg, f"hold_ready_{seq}.png")
+    _wecom_send([
+        f"⏸️ {name}发布{kind}已就绪，停在发布前未点发布",
+        f"商品：{pid}",
+        "→ 等你验证：远程桌面看完/验完回我「继续」，我再点发布；",
+        "   你也可以在远程桌面自己点「发布」，我等你验证完自动接着跑",
+        "远程桌面：http://192.168.31.200:16080/vnc.html",
+        f"（截图 {os.path.basename(shot) if shot else '无'}，最多等 "
+        f"{HOLD_WAIT_SEC // 60} 分钟）",
+    ])
+    deadline = time.time() + HOLD_WAIT_SEC
+    verify_notified = 0.0
+    while time.time() < deadline:
+        try:
+            if "/content/post/" not in page.url:
+                print("    [人工确认] 页面已离开发布页（主人已自行发布成功），继续收尾")
+                ledger.log(seq, log_step, True,
+                           f"[人工验证] {pid} 主人已在浏览器发布成功，继续收尾")
+                return "done"
+        except Exception:
+            pass
+        detail = detect_publish_verify(page)
+        if detail and (not verify_notified
+                       or time.time() - verify_notified > 600):
+            verify_notified = time.time()
+            print(f"    [人工确认] 页面弹出验证：{detail[:80]}，继续等主人验证…")
+            _shot_page(page, cfg, f"hold_verify_{seq}.png")
+            ledger.log(seq, log_step, True,
+                       f"[待人工验证] {pid} 页面弹出手机验证码，等待主人完成验证")
+            _wecom_send([
+                f"🔐 {name}发布{kind}弹出手机验证码",
+                f"抖音提示：{detail[:160]}",
+                "→ 请直接在远程桌面浏览器里完成验证，我不关页面不取消，"
+                "验证完自动继续",
+                "远程桌面：http://192.168.31.200:16080/vnc.html",
+            ])
+        try:
+            if os.path.exists(rel):
+                content = open(rel, encoding="utf-8").read().strip().lower()
+                os.remove(rel)
+                print(f"    [人工确认] 收到放行信号: {content!r}")
+                if content in ("", "go", "click", "ok", "1", "yes", "继续", "发布"):
+                    return "go"
+                if content in ("manual", "done", "self", "自己"):
+                    ledger.log(seq, log_step, True,
+                               f"[人工验证] {pid} 主人接手发布，等待页面跳转…")
+                else:
+                    print(f"    [人工确认] 未识别信号 {content!r}，继续等待")
+        except Exception as e:
+            print(f"    [人工确认] 读取放行信号失败: {e}")
+        page.wait_for_timeout(1000)
+    _shot_page(page, cfg, f"hold_timeout_{seq}.png")
+    _wecom_send([
+        f"⏰ {name}发布{kind}等待验证超时（{HOLD_WAIT_SEC // 60}分钟），"
+        f"未点发布，本次放弃",
+        f"商品：{pid}",
+    ])
+    ledger.log(seq, log_step, False, f"{pid}: 人工确认等待超时，未点发布")
+    raise HoldTimeoutError(
+        f"人工确认等待超时（{HOLD_WAIT_SEC // 60}分钟）：未点发布 {page.url}")
+
+
+def _click_publish_wait_verify(page, account, ledger, cfg, product, kind,
+                               log_step, btn, max_wait=None):
+    """人工确认模式专用：点发布并等结果。中途弹手机验证码不报错不中止，
+    企微通知后一直等主人完成验证；弹窗消失仍停在发布页则自动再点发布。
+    离开发布页即返回；超时抛 HoldTimeoutError。"""
+    seq = account.get("seq")
+    name = account.get("name") or f"{seq}号"
+    pid = (product or {}).get("pid", "")
+    max_wait = max_wait or VERIFY_WAIT_SEC
+    st = {"last_click": 0.0}
+
+    def _safe_click():
+        try:
+            if "/content/post/" not in page.url or detect_publish_verify(page):
+                return False
+            btn.click(timeout=S_TIMEOUT)
+            st["last_click"] = time.time()
+            return True
+        except Exception as e:
+            print(f"    [发布] 点发布失败（稍后重试）: {str(e)[:100]}")
+            return False
+
+    _safe_click()
+    notified_at = 0.0
+    popup_was = False
+    reclicks = 0
+    deadline = time.time() + max_wait
+    while time.time() < deadline:
+        page.wait_for_timeout(1000)
+        if "/content/post/" not in page.url:
+            print("    [等待验证] 页面已离开发布页，发布成功")
+            return
+        detail = detect_publish_verify(page)
+        if detail:
+            popup_was = True
+            if not notified_at or time.time() - notified_at > 600:
+                notified_at = time.time()
+                print(f"    [等待验证] 发布弹出验证：{detail[:80]}，等主人完成验证…")
+                _shot_page(page, cfg, f"publish_verify_{seq}_hold.png")
+                ledger.log(seq, log_step, True,
+                           f"[待人工验证] {pid} 发布弹手机验证码，"
+                           f"等待主人完成验证: {detail[:100]}")
+                _wecom_send([
+                    f"🔐 {name}发布{kind}弹出手机验证码",
+                    f"抖音提示：{detail[:160]}",
+                    "→ 请在远程桌面浏览器里完成短信验证，我在这等着，"
+                    "验证完自动继续（不关页面不取消）",
+                    "远程桌面：http://192.168.31.200:16080/vnc.html",
+                ])
+            continue
+        if popup_was:
+            # 验证弹窗消失：先等它自动续发，仍在发布页再补点一次发布
+            popup_was = False
+            still = True
+            for _ in range(8):
+                page.wait_for_timeout(1000)
+                if "/content/post/" not in page.url:
+                    return
+                if detect_publish_verify(page):
+                    popup_was = True
+                    still = False
+                    break
+            if not still:
+                continue
+            if reclicks < 3:
+                reclicks += 1
+                print("    [等待验证] 验证弹窗已消失但还停在发布页，"
+                      f"自动再点一次发布（第{reclicks}次）")
+                _safe_click()
+        elif reclicks < 3 and time.time() - st["last_click"] > 25:
+            reclicks += 1
+            print(f"    [等待验证] 点发布后 25 秒仍在发布页，自动再点一次（第{reclicks}次）")
+            _safe_click()
+    _shot_page(page, cfg, f"publish_verify_timeout_{seq}.png")
+    _wecom_send([
+        f"⏰ {name}发布{kind}等待验证/发布结果超时（{max_wait // 60}分钟）",
+        f"商品：{pid}",
+    ])
+    ledger.log(seq, log_step, False,
+               f"{pid}: 等待人工验证/发布结果超时，仍停在发布页")
+    raise HoldTimeoutError(
+        f"等待人工验证/发布超时（{max_wait // 60}分钟）：仍停在发布页 {page.url}")
 
 
 class HealthQuotaError(RuntimeError):
@@ -934,17 +1202,24 @@ def _publish_one(page, account, ledger, cfg, product, used_vids=None,
     btn = page.locator("button[class*='primary'][class*='fixed']").last
     btn.wait_for(state="visible", timeout=S_TIMEOUT)
     before_url = page.url
-    check_publish_verify(page, account, "视频作品", note=f"商品 {product['pid']}")
-    btn.click(timeout=S_TIMEOUT)
-    # 发布成功：离开发布页（跳 content/upload 或 content/manage）
-    for _ in range(30):
-        page.wait_for_timeout(1000)
-        check_publish_verify(page, account, "视频作品", note=f"商品 {product['pid']}")
-        if "/content/post/" not in page.url:
-            break
+    gate = _hold_gate(page, account, ledger, cfg, product, "视频作品", log_step)
+    if gate == "done":
+        pass      # 主人已在浏览器里自行点发布成功，页面已离开发布页
+    elif gate == "go":
+        _click_publish_wait_verify(page, account, ledger, cfg, product,
+                                   "视频作品", log_step, btn)
     else:
         check_publish_verify(page, account, "视频作品", note=f"商品 {product['pid']}")
-        raise RuntimeError(f"点击发布后未离开发布页，可能发布失败: {page.url}")
+        btn.click(timeout=S_TIMEOUT)
+        # 发布成功：离开发布页（跳 content/upload 或 content/manage）
+        for _ in range(30):
+            page.wait_for_timeout(1000)
+            check_publish_verify(page, account, "视频作品", note=f"商品 {product['pid']}")
+            if "/content/post/" not in page.url:
+                break
+        else:
+            check_publish_verify(page, account, "视频作品", note=f"商品 {product['pid']}")
+            raise RuntimeError(f"点击发布后未离开发布页，可能发布失败: {page.url}")
 
     vid = _grab_latest_vid(page, desc, exclude=used_vids)
     if vid:
