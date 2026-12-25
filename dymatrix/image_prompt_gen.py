@@ -470,6 +470,39 @@ def _pose_dirs_for(domain):
     return vals or POSE_DIRECTIONS
 
 
+# 品类违和场景词：描述里出现就直接拒收（文本模型/内置模板都过一遍，确保场景不跑偏）
+_DOMAIN_BAD_WORDS = {
+    "kitchen": ["咖啡馆", "咖啡厅", "草地", "野餐", "海边", "沙滩", "露营", "泳池",
+                "菜市场", "面包店", "健身房", "瑜伽", "图书馆", "会议室", "教室",
+                "洗衣房", "书店"],
+    "clean": ["咖啡馆", "咖啡厅", "草地", "野餐", "海边", "沙滩", "露营", "泳池",
+              "菜市场", "面包店", "健身房", "瑜伽", "图书馆", "会议室", "教室",
+              "书店"],
+    "beauty": ["咖啡馆", "咖啡厅", "草地", "野餐", "露营", "泳池", "菜市场",
+               "厨房灶台", "燃气灶", "水槽", "烘焙操作台", "洗衣房", "会议室",
+               "菜市场", "健身房", "瑜伽垫"],
+    "fashion": ["菜市场", "厨房灶台", "燃气灶", "水槽", "烘焙操作台", "洗衣房",
+                "洗手台", "会议室", "教室"],
+    "home": [],
+    "food": ["泳池", "健身房", "瑜伽", "厨房灶台", "燃气灶", "水槽", "洗衣房",
+             "化妆台", "洗手间", "洗手台"],
+    "stationery": ["草地", "野餐", "露营", "泳池", "菜市场", "厨房灶台", "燃气灶",
+                   "水槽", "烘焙", "洗衣房", "洗手台"],
+    "pet": ["咖啡馆", "咖啡厅", "草地野餐", "露营", "泳池", "菜市场", "厨房灶台",
+            "燃气灶", "水槽", "烘焙", "化妆", "洗手台"],
+    "sport": ["咖啡馆", "咖啡厅", "厨房灶台", "燃气灶", "水槽", "菜市场", "面包店",
+              "烘焙", "化妆台", "洗衣房"],
+    "general": [],
+}
+
+
+def _domain_desc_ok(desc, domain):
+    """品类场景校验：描述里不得出现与本品类明显违和的场所词。"""
+    bad = _DOMAIN_BAD_WORDS.get(domain) or []
+    d = str(desc or "")
+    return not any(w in d for w in bad)
+
+
 def _domain_constraint_line(title):
     dom = infer_domain(title)
     label = DOMAIN_LABELS.get(dom, DOMAIN_LABELS["general"])
@@ -663,10 +696,12 @@ def _still_desc_ok(desc):
 
 
 def _accept(desc, avoid, chosen, min_len=25, max_len=300, sim_limit=0.46,
-            still=False):
+            still=False, domain="general"):
     if not (min_len <= len(desc) <= max_len):
         return False
     if any(w in desc for w in _BAD_WORDS):
+        return False
+    if not _domain_desc_ok(desc, domain):
         return False
     if still and not _still_desc_ok(desc):
         return False
@@ -744,7 +779,8 @@ def _make_builtin(kind, count, mode, avoid, chosen, used=None, pack_n=0,
             parts = _builtin_parts(mode, kind, trial, domain=domain)
             cand = _render_builtin(parts, mode, kind)
             if _accept(cand, avoid, chosen + out, min_len=min_len,
-                       max_len=300, sim_limit=0.46, still=(kind != "person")):
+                       max_len=300, sim_limit=0.46, still=(kind != "person"),
+                       domain=domain):
                 desc = cand
                 used = trial       # 仅接受时才占用这批独有的要素
                 break
@@ -991,6 +1027,7 @@ def build_prompts(cfg, prod_dir, pid, n, avoid=None, log=print, person=None):
     mode = normalize_person_mode(person if person is not None else ia.get("person_mode"))
     k = person_count_for(n, mode)
     pack_n = detect_pack_count(title)
+    dom = infer_domain(title)
     ai = (cfg or {}).get("ai") or {}
     out = []
     if ai and ai.get("enabled") is not False:
@@ -1027,7 +1064,7 @@ def build_prompts(cfg, prod_dir, pid, n, avoid=None, log=print, person=None):
                     min_len = 35 if is_person else 25
                     if _accept(desc, avoid + [x["desc"] for x in out], got,
                                min_len=min_len, max_len=300, sim_limit=0.46,
-                               still=(not is_person)):
+                               still=(not is_person), domain=dom):
                         got.append(_to_item(desc, "ai", person=is_person,
                                             person_mode=(mode if is_person else "off"),
                                             pack_n=pack_n))
@@ -1057,7 +1094,6 @@ def build_prompts(cfg, prod_dir, pid, n, avoid=None, log=print, person=None):
         need_still = max(0, (n - k) - got_still)
         need_person = max(0, k - got_person)
         used = {}
-        dom = infer_domain(title)
         if need_still:
             out.extend(_make_builtin("still", need_still, "off", avoid, out, used,
                                      pack_n=pack_n, domain=dom))
