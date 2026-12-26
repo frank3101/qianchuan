@@ -526,7 +526,7 @@
     <!-- 第一步：加入商品库 + 开始采集 -->
     <div class="card">
       <div class="secrow"><span class="steptag">第一步</span><b>加入商品库 + 开始采集</b>
-        <span class="r">每行一个或用逗号/空格分隔；已在库里的会自动跳过，已完成的可重新加入给其它账号补发</span></div>
+        <span class="r">每行一个或用逗号/空格分隔；<b>添加过的商品直接跳过</b>（不重新采集/不改状态）；要重试或补发给其它账号请勾选后点「重试 / 补发选中」</span></div>
       <div class="pillrow" style="margin-top:8px;align-items:flex-start">
         <textarea id="hot-ids" rows="3" placeholder="每行一个商品ID，或用逗号/空格分隔，例如：&#10;3841674298158874643&#10;3642386234002822969"
           style="flex:1;min-width:320px;padding:8px 10px;border:1.5px solid var(--line);border-radius:8px;font-family:inherit;font-size:13px;resize:vertical"></textarea>
@@ -2683,11 +2683,10 @@ async function hotAdd(){
     const r = await api('/api/hot/add', {ids});
     const parts = [];
     if((r.added||[]).length) parts.push('新加入 '+r.added.length+' 个');
-    if((r.reopened||[]).length) parts.push('重新打开 '+r.reopened.length+' 个');
-    if((r.skipped||[]).length) parts.push('已在队列/处理中跳过 '+r.skipped.length+' 个');
+    if((r.skipped||[]).length) parts.push('已添加过，跳过 '+r.skipped.length+' 个');
     const msg = parts.join('，') || '没有识别到新的商品ID';
-    $('hot-add-msg').textContent = '已处理：' + msg;
-    if((r.added||[]).length || (r.reopened||[]).length) $('hot-ids').value = '';
+    $('hot-add-msg').textContent = '已处理：' + msg + ((r.skipped||[]).length ? '（已添加过的不会重新采集；要重试/补发请勾选后点「重试 / 补发选中」）' : '');
+    if((r.added||[]).length) $('hot-ids').value = '';
     toast(msg);
     loadHot();
   }catch(e){ toast('加入失败: '+e.message); }

@@ -81,34 +81,27 @@ def _row(r):
 
 
 def add_items(pids):
-    """加入商品库（按商品ID去重）。
-    - 新商品 → pending
-    - 已在库且未处理完（待采集/采集中/待发布/发布中）→ 跳过
-    - 已完成/失败/无素材/待补建 → 重新打开为 pending（再次执行时
-      台账会自动跳过已发布过的账号，相当于给其它账号补发）"""
+    """加入商品库（按商品ID去重）：只新增没加过的商品为 pending。
+    已添加过的（不管什么状态：待采集/处理中/待发布/已完成/失败/无素材…）
+    一律跳过，不重新打开、不重新采集；需要重试或补发请用页面上的
+    「重试 / 补发选中」按钮。"""
     pids = [str(p).strip() for p in (pids or []) if str(p).strip()]
-    added, reopened, skipped = [], [], []
+    added, skipped = [], []
     now = _now()
     with _conn() as c:
         for pid in pids:
             r = c.execute("SELECT state FROM hot_items WHERE pid=?",
                           (pid,)).fetchone()
-            if r is None:
-                c.execute(
-                    "INSERT INTO hot_items(pid,title,state,detail,vid,tries,"
-                    "added_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
-                    (pid, "", "pending", "已加入商品库，等待采集素材", "", 0,
-                     now, now))
-                added.append(pid)
-            elif r["state"] in INFLIGHT or r["state"] in ("pending", "collected"):
+            if r is not None:
                 skipped.append(pid)
-            else:
-                c.execute(
-                    "UPDATE hot_items SET state='pending', detail=?, vid='', "
-                    "updated_at=? WHERE pid=?",
-                    ("重新加入，等待处理（已发布过的账号会自动跳过）", now, pid))
-                reopened.append(pid)
-    return {"added": added, "reopened": reopened, "skipped": skipped}
+                continue
+            c.execute(
+                "INSERT INTO hot_items(pid,title,state,detail,vid,tries,"
+                "added_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
+                (pid, "", "pending", "已加入商品库，等待采集素材", "", 0,
+                 now, now))
+            added.append(pid)
+    return {"added": added, "reopened": [], "skipped": skipped}
 
 
 def get_item(pid):
