@@ -317,6 +317,41 @@ class HealthLowError(RuntimeError):
     已发布作品的千川计划照常创建。"""
 
 
+class PlatformCartQuotaError(HealthLowError):
+    """抖音平台提示「您可发布的购物车视频数量已经达到限额，请下周或明天
+    再尝试添加购物车」：账号级购物车额度用完（常见于已多次挂车/低权重号）。
+    本轮该号停止继续发布（第二天恢复），已发布作品的千川计划照常创建。"""
+
+
+_PLATFORM_CART_QUOTA_MARKERS = (
+    "购物车视频数量已经达到限额",
+    "可发布的购物车视频数量",
+)
+
+
+def _platform_cart_quota_blocked(body):
+    """页面是否弹出抖音「购物车视频数量已达限额」提示"""
+    return any(m in (body or "") for m in _PLATFORM_CART_QUOTA_MARKERS)
+
+
+def _check_platform_cart_quota(page, account, body=None):
+    """命中平台购物车数量限额 → 抛 PlatformCartQuotaError（账号级，停止该号发布）。"""
+    if body is None:
+        try:
+            body = page.inner_text("body")
+        except Exception:
+            return
+    if not _platform_cart_quota_blocked(body):
+        return
+    seq = account.get("seq")
+    name = account.get("name") or f"{seq}号"
+    msg = (f"{name} 抖音平台提示：您可发布的购物车视频数量已经达到限额"
+           f"（请明天/下周再试）→ 本号本轮停止继续发布；"
+           f"已发布作品的千川计划照常创建")
+    print(f"    [平台限额] {msg}")
+    raise PlatformCartQuotaError(msg)
+
+
 # 发布时弹出手机验证码/安全验证：抖音常弹「身份验证 / 手机验证 / 请输入验证码」
 # 等浮层（或可见验证 iframe）。自动化无法替人收短信，必须立刻企微通知主人，
 # 并停止该号后续发布（否则每个商品都要白等 30~40s 超时再失败一遍）。
@@ -486,6 +521,44 @@ def _shot_page(page, cfg, name):
         return p
     except Exception:
         return ""
+
+
+_HINT_JS = """() => {
+  const vis = (e) => { const r = e.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 && r.bottom > 0 && r.right > 0; };
+  const sel = '[role="dialog"],[role="alert"],[class*="toast"],[class*="Toast"],'
+    + '[class*="notification"],[class*="message"],[class*="modal"],'
+    + '[class*="dialog"],[class*="tip"],[class*="Tip"],[class*="alert"],'
+    + '[class*="warning"],[class*="captcha"],[class*="verify"]';
+  const out = [];
+  for (const e of document.querySelectorAll(sel)) {
+    if (!vis(e)) continue;
+    const t = (e.innerText || '').replace(/\\s+/g, ' ').trim();
+    if (!t || t.length < 2 || t.length > 80) continue;
+    if (!out.includes(t)) out.push(t);
+    if (out.length >= 4) break;
+  }
+  return out;
+}"""
+
+
+def publish_fail_hint(page, cfg, seq, tag="publish"):
+    """点发布后没离开发布页：抓页面可见的 toast/弹窗提示 + 截一张图方便排查。
+    返回提示文本（没有则空串），只做诊断，不改流程。"""
+    hint = ""
+    try:
+        arr = page.evaluate(_HINT_JS) or []
+        hint = " / ".join(str(x) for x in arr if str(x).strip())[:160]
+    except Exception:
+        hint = ""
+    if hint:
+        print(f"    [诊断] 页面提示: {hint}")
+    try:
+        name = f"fail_{tag}_{seq or 0}_{time.strftime('%Y%m%d_%H%M%S')}.png"
+        _shot_page(page, cfg, name)
+    except Exception:
+        pass
+    return hint
 
 
 def _hold_seq_on(cfg, seq):
@@ -888,6 +961,7 @@ def _handle_cart_blocked(page, account, ledger, cfg, product, body=None):
         except Exception:
             return
     _check_health_low(page, account, body)
+    _check_platform_cart_quota(page, account, body)
     if _invoice_blocked(body):
         pid_s = str(product.get("pid") or "")
         trash = _remove_invoice_blocked_product(cfg, product)
@@ -991,6 +1065,7 @@ def _attach_cart(page, account, ledger, cfg, product, meta):
             pass
         # 购物车选项可能因健康分不足被禁用：先查拦截提示再报普通错误
         _check_health_low(page, account)
+        _check_platform_cart_quota(page, account)
         raise RuntimeError("找不到「添加标签」下拉（重试 6 次未果，"
                            "截图 debug_addtag_fail.png）")
     page.wait_for_timeout(1800)
@@ -1036,6 +1111,13 @@ def _attach_cart(page, account, ledger, cfg, product, meta):
             raise
         except Exception:
             pass
+        hint = publish_fail_hint(page, cfg, seq, "cart")
+        if hint and _platform_cart_quota_blocked(hint):
+            _check_platform_cart_quota(page, account, body=hint)
+        if hint:
+            raise RuntimeError(
+                f"挂购物车失败（未出现「编辑商品」短标题弹窗；"
+                f"页面提示：{hint}）")
         raise
 
     body = page.inner_text("body")
@@ -1222,7 +1304,10 @@ def _publish_one(page, account, ledger, cfg, product, used_vids=None,
                 break
         else:
             check_publish_verify(page, account, "视频作品", note=f"商品 {product['pid']}")
-            raise RuntimeError(f"点击发布后未离开发布页，可能发布失败: {page.url}")
+            hint = publish_fail_hint(page, cfg, seq, "video")
+            extra = f"（页面提示：{hint}）" if hint else ""
+            raise RuntimeError(
+                f"点击发布后未离开发布页，可能发布失败{extra}: {page.url}")
 
     vid = _grab_latest_vid(page, desc, exclude=used_vids)
     if vid:

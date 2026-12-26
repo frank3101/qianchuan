@@ -1239,6 +1239,124 @@ def dymatrix_run(r: DymatrixReq):
     return _spawn(f"dymatrix_{r.cmd}", cmd, DM_DIR)
 
 
+# ---- 爆款商品发布（批量商品ID：搜源素材下载 → 补录选品表 → AI图文挂车发布 → 千川源素材建计划）----
+def _hot_lib():
+    sys.path.insert(0, DM_DIR)
+    import hot_lib
+    return hot_lib
+
+
+class HotAddReq(BaseModel):
+    ids: str = ""
+
+
+@app.post("/api/hot/add")
+def hot_add(r: HotAddReq):
+    pids = []
+    for x in re.findall(r"\d{10,25}", r.ids or ""):
+        if x not in pids:
+            pids.append(x)
+    if not pids:
+        raise HTTPException(400, "没有识别到商品ID（应为纯数字，多个用逗号/换行/空格分隔）")
+    res = _hot_lib().add_items(pids)
+    return {"ok": True, **res}
+
+
+def _hot_asset_brief(pid, root):
+    """商品目录当前素材概况: (视频-N.mp4 条数, 是否有商品图)"""
+    d = os.path.join(root, str(pid))
+    if not os.path.isdir(d):
+        return 0, False
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return 0, False
+    nv = sum(1 for f in names
+             if f.startswith("视频-") and f.lower().endswith(".mp4"))
+    cov = any(f.lower().endswith((".jpg", ".jpeg", ".png", ".webp"))
+              for f in names)
+    return nv, cov
+
+
+@app.get("/api/hot/list")
+def hot_list():
+    hl = _hot_lib()
+    items = hl.list_items()
+    root = _load_settings().get("xp_out_root") or ""
+    for it in items:
+        nv, cov = _hot_asset_brief(it["pid"], root) if root else (0, False)
+        it["videos"] = nv
+        it["has_cover"] = cov
+    t = TASKS.get("hot_publish")
+    running = bool(t and t["proc"].poll() is None)
+    return {"ok": True, "items": items, "summary": hl.summary(),
+            "running": running,
+            "rc": (t["proc"].poll() if t else None),
+            "started": (t["started"] if t else None),
+            "last_accounts": hl.kv_get("last_accounts", "all"),
+            "batch_size": hl.kv_get("batch_size", "5")}
+
+
+class HotRunReq(BaseModel):
+    accounts: str = "all"
+    batch_size: int = 5
+
+
+@app.post("/api/hot/run")
+def hot_run(r: HotRunReq):
+    hl = _hot_lib()
+    # 与采集/发布共用浏览器：别的采集或发布任务在跑时不并发启动
+    for nm in ("xuanpin", "dymatrix_publish"):
+        tt = TASKS.get(nm)
+        if tt and tt["proc"].poll() is None:
+            raise HTTPException(409, f"任务「{nm}」正在运行，请等它结束或先停止，再启动爆款发布")
+    if hl.count_state("pending") + hl.count_state("collected") <= 0:
+        raise HTTPException(400, "商品库没有待处理的商品（先加入商品ID，或对已完成商品点「重试/补发」）")
+    batch = max(1, min(20, int(r.batch_size or 5)))
+    acc_raw = (r.accounts or "all").strip()
+    if not acc_raw or acc_raw.lower() == "all":
+        acc = "all"
+    else:
+        seqs = re.findall(r"\d+", acc_raw)
+        if not seqs:
+            raise HTTPException(400, f"账号参数无效: {acc_raw}")
+        acc = ",".join(seqs)
+    cmd = [sys.executable, "hot_publish.py", "--accounts", acc,
+           "--batch-size", str(batch)]
+    env = dict(_path_env())
+    env.update({"XP_SWITCH_ACC": "1", "PYTHONUNBUFFERED": "1"})
+    res = _spawn("hot_publish", cmd, DM_DIR, env_extra=env)
+    hl.kv_set("last_accounts", acc)
+    hl.kv_set("batch_size", str(batch))
+    return {**res, "ok": True, "accounts": acc, "batch_size": batch}
+
+
+class HotPidsReq(BaseModel):
+    pids: list[str] = []
+
+
+@app.post("/api/hot/retry")
+def hot_retry(r: HotPidsReq):
+    res = _hot_lib().retry_items([str(x) for x in (r.pids or [])])
+    return {"ok": True, **res}
+
+
+@app.post("/api/hot/delete")
+def hot_delete(r: HotPidsReq):
+    res = _hot_lib().delete_items([str(x) for x in (r.pids or [])])
+    return {"ok": True, **res}
+
+
+class HotClearReq(BaseModel):
+    scope: str = "finished"
+
+
+@app.post("/api/hot/clear")
+def hot_clear(r: HotClearReq):
+    res = _hot_lib().clear_items("all" if r.scope == "all" else "finished")
+    return {"ok": True, **res}
+
+
 # ---- 文案：网页版 AI 整段粘贴，批量自动绑定商品并入庫 ----
 class CopyImportBulkReq(BaseModel):
     pids: list[str] = []

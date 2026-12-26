@@ -335,6 +335,7 @@
   <div class="nav-item" data-p="publish" onclick="showPage('publish')"><span>📤</span>千川添素材</div>
   <div class="nav-item" data-p="pool" onclick="showPage('pool')"><span>📦</span>商品池</div>
   <div class="nav-item" data-p="vnc" onclick="showPage('vnc')"><span><img src="/icon-monitor.png" class="navimg" alt=""></span>浏览器画面</div>
+  <div class="nav-item" data-p="hot" onclick="showPage('hot')"><span>🔥</span>爆款商品发布</div>
   <div class="foot">
     <div class="nav-item" data-p="wecom" onclick="showPage('wecom')"><span>💬</span>企微互通</div>
     <div class="nav-item" data-p="settings" onclick="showPage('settings')"><span>🛠</span>设置</div>
@@ -503,6 +504,89 @@
     <div class="card" style="padding:10px">
       <iframe id="vnc-frame" style="width:100%;height:calc(100vh - 240px);border:0;border-radius:10px;background:#111;display:block"
               allow="fullscreen; clipboard-read; clipboard-write" sandbox="allow-same-origin allow-scripts allow-forms"></iframe>
+    </div>
+  </div>
+
+  <!-- ===== 爆款商品发布（独立页） ===== -->
+  <div class="page" id="page-hot">
+    <div class="card">
+      <div class="h2top">
+        <div class="h2icon">🔥</div>
+        <div style="flex:1;min-width:0">
+          <h2 style="margin:0;display:flex;align-items:center;gap:12px"><span class="dot" id="dot-hot"></span>爆款商品发布
+            <span id="ov-hot" style="font-size:15px;font-weight:700;color:#6d5cf6;background:#f2f0ff;border:1.5px solid #d8d0ff;border-radius:999px;padding:6px 18px;">空闲</span></h2>
+          <p class="desc" style="margin-top:6px">按商品ID批量执行：罗盘/蝉选搜源素材下载 → 不在选品表的自动补录进选品表 → AI 商品图生成图文作品挂购物车发布 → 千川添加源素材（本地视频）建计划 → 按设置暂停/设私密。没搜到源素材的商品自动跳过并企微通知。商品ID 存在「商品库」里，分批采集+发布，可随时停止，下次点开始从待处理继续。</p>
+          <div class="chips">
+            <span class="chip">批量商品ID</span><span class="chip">AI生成图文挂车</span><span class="chip">千川源素材建计划</span><span class="chip">无素材跳过+企微通知</span><span class="chip">分批可续跑</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 第一步：加入商品库 -->
+    <div class="card">
+      <div class="secrow"><span class="steptag">第一步</span><b>加入商品库</b>
+        <span class="r">每行一个或用逗号/空格分隔；已在库里的会自动跳过，已完成的可重新加入给其它账号补发</span></div>
+      <div class="pillrow" style="margin-top:8px;align-items:flex-start">
+        <textarea id="hot-ids" rows="3" placeholder="每行一个商品ID，或用逗号/空格分隔，例如：&#10;3841674298158874643&#10;3642386234002822969"
+          style="flex:1;min-width:320px;padding:8px 10px;border:1.5px solid var(--line);border-radius:8px;font-family:inherit;font-size:13px;resize:vertical"></textarea>
+        <button class="btn b" style="margin:0" onclick="hotAdd()">＋ 加入商品库</button>
+      </div>
+      <div class="desc" id="hot-add-msg" style="margin-top:6px"></div>
+    </div>
+
+    <!-- 第二步：选择账号并执行 -->
+    <div class="card">
+      <div class="secrow"><span class="steptag">第二步</span><b>选择账号并批量执行</b>
+        <span class="r">每批 N 个商品：先采集素材，再发布（图文挂车 + 千川建计划）</span></div>
+      <div class="pillrow" style="margin-top:8px">
+        <div class="accdd" id="hot-accdd" style="flex:1;min-width:280px">
+          <button type="button" class="accdd-btn" onclick="event.stopPropagation();accDdToggle('hot')">
+            <span class="lbl">发布账号</span>
+            <b id="hot-accdd-label">全部账号</b>
+            <span class="arr">▼</span>
+          </button>
+          <div class="accdd-panel">
+            <label class="accdd-all"><input type="checkbox" id="hot-acc-all" checked
+              onchange="accAllToggle('hot-acc-box','hot-acc-all')"> 全选 / 取消全选</label>
+            <div id="hot-acc-box" class="accdd-list">
+              <span style="color:var(--sub);font-size:12px">（加载中…）</span></div>
+          </div>
+          <input type="hidden" id="hot-account" value="all">
+        </div>
+        <span class="pill" style="margin:0">每批
+          <input type="number" id="hot-batch" value="5" min="1" max="20" style="width:58px;margin:0 4px"> 个</span>
+        <button class="btn hot" id="hot-run-btn" style="margin:0" onclick="hotRun()">🚀 开始批量发布</button>
+        <button class="btn r2" style="margin:0" onclick="hotStop()">■ 停止</button>
+      </div>
+      <div class="desc" id="hot-run-msg" style="margin-top:6px">发布沿用账号每日发布上限：超出部分保留「待发布」，下次开始执行继续；已发布过的账号自动跳过。</div>
+    </div>
+
+    <!-- 商品库 -->
+    <div class="card">
+      <div class="secrow"><b>商品库</b><span class="r" id="hot-summary">—</span></div>
+      <div class="dirline">
+        <button class="btn gray" style="margin:0;padding:4px 12px;font-size:12px" onclick="loadHot()">🔄 刷新</button>
+        <button class="btn b" style="margin:0;padding:4px 12px;font-size:12px" onclick="hotRetrySelected()">↻ 重试 / 补发选中</button>
+        <button class="btn o" style="margin:0;padding:4px 12px;font-size:12px" onclick="hotDeleteSelected()">🗑 删除选中</button>
+        <button class="btn gray" style="margin:0;padding:4px 12px;font-size:12px" onclick="hotClearFinished()">🧹 清理已完成/失败/跳过</button>
+      </div>
+      <div class="tbl-wrap tbl-scroll" style="max-height:430px;margin-top:8px">
+        <table class="pool"><thead><tr>
+          <th style="width:34px"><input type="checkbox" id="hot-selall" onchange="hotSelAll(this)"></th>
+          <th style="width:196px">商品ID</th><th>商品标题</th><th style="width:120px">状态</th>
+          <th>说明 / 进度</th><th style="width:72px">素材</th><th style="width:118px">更新时间</th></tr></thead>
+          <tbody id="hot-tbody"></tbody></table>
+        <div class="tbl-empty" id="hot-empty" style="padding:22px 0">（商品库为空：在上面粘贴商品ID，点「加入商品库」）</div>
+      </div>
+      <div class="desc" style="margin-top:6px">说明：状态为「已完成」表示图文作品已发布且千川计划已建；「已发布·待补建」请到「千川添素材」页点「补建千川」；「无素材·已跳过」可点重试重新搜素材；「失败」可按说明处理后重试。</div>
+    </div>
+
+    <!-- 运行日志 -->
+    <div class="card logcard" id="card-hot-log">
+      <div class="secrow"><b>运行日志</b><span class="r"><span id="log-lines-hot" style="font-size:12px;color:var(--sub)"></span></span></div>
+      <div class="tabs" id="tabs-hot"></div>
+      <pre class="log" id="log-hot">（暂无日志）</pre>
     </div>
   </div>
 
@@ -1042,6 +1126,7 @@ function showPage(name){
   if(name==='pool') loadProducts();
   if(name==='vnc') loadVnc();
   if(name==='publish'){ loadToday(); loadAccChecks(); }
+  if(name==='hot'){ loadHot(); loadHotAcc(); }
   if(name==='accounts'){ loadDmAccounts(); loadCx(); setInterval(()=>{ if(curPage==='accounts') loadCx(); }, 15000); }
   if(name==='settings'){ loadSettings(); loadAiCfg(); loadImageAi(); loadWords(); }
   if(name==='wecom'){ loadWecom(); }
@@ -1056,6 +1141,7 @@ const TABS = {
   publish:  [['dymatrix_publish','发布'], ['dymatrix_rehearse','演练'],
              ['dymatrix_qc-fix','补千川'], ['dymatrix_pause','暂停'], ['dymatrix_hide','隐藏']],
   pool: [],
+  hot:      [['hot_publish','爆款发布']],
   accounts: [['dymatrix_init','账号'], ['dymatrix_fans','粉丝']],
   settings: [],
 };
@@ -1095,6 +1181,10 @@ async function pollLogs(){
       if(curPage==='publish'){
         const lines = (j.text||'').split('\n').filter(x=>x.trim());
         const ll=$('log-lines-dm'); if(ll) ll.textContent = lines.length+' 行';
+      }
+      if(curPage==='hot'){
+        const lines = (j.text||'').split('\n').filter(x=>x.trim());
+        const ll=$('log-lines-hot'); if(ll) ll.textContent = lines.length+' 行';
       }
     }
   }catch(e){}
@@ -1499,7 +1589,7 @@ document.addEventListener('click', e=>{
 function accSync(boxId, allId){
   const chks=[...$(boxId).querySelectorAll('.acc-chk')];
   const sel=chks.filter(c=>c.checked).map(c=>+c.dataset.seq);
-  const pfx = boxId==='dm-acc-box' ? 'dm' : 'pl';
+  const pfx = boxId.split('-')[0];
   const hid=$(pfx+'-account');
   if(hid) hid.value = (!chks.length || sel.length===chks.length) ? 'all' : sel.join(',');
   $(allId).checked = !chks.length || sel.length===chks.length;
@@ -2509,6 +2599,132 @@ function ppChoose(){
   ppClose();
 }
 
+/* ============ 🔥 爆款商品发布 ============ */
+let hotItems = [], hotChecked = new Set(), hotRunning = false;
+const HOT_LABEL = {pending:'待采集', collecting:'采集中', collected:'待发布', publishing:'发布中',
+                   done:'已完成', published:'已发布·待补建', no_material:'无素材·已跳过', failed:'失败'};
+const HOT_COLOR = {pending:'#b25e00', collecting:'#6d5cf6', collected:'#0e7de6', publishing:'#6d5cf6',
+                   done:'#0a9d5c', published:'#b25e00', no_material:'#8a8f98', failed:'#e6455a'};
+async function loadHotAcc(){
+  try{
+    const r = await api('/api/dymatrix/accounts');
+    renderAccChecks('hot-acc-box','hot-acc-all', r.accounts||[]);
+  }catch(e){}
+}
+async function loadHot(){
+  try{
+    const r = await api('/api/hot/list');
+    hotItems = r.items || []; hotRunning = !!r.running;
+    const sm = r.summary || {};
+    $('hot-summary').textContent = `共 ${sm.total||hotItems.length} 个：待采集 ${sm.pending||0} · 采集中 ${sm.collecting||0} · 待发布 ${sm.collected||0} · 发布中 ${sm.publishing||0} · 已完成 ${sm.done||0} · 已发布待补建 ${sm.published||0} · 无素材跳过 ${sm.no_material||0} · 失败 ${sm.failed||0}`;
+    const runBtn = $('hot-run-btn');
+    if(runBtn){ runBtn.disabled = hotRunning; runBtn.style.opacity = hotRunning ? .5 : 1; }
+    const ov = $('ov-hot');
+    if(ov){
+      ov.textContent = hotRunning ? '运行中…' : ((r.rc!==null && r.rc!==undefined) ? '已结束，退出码 '+r.rc : '空闲');
+      ov.style.color = hotRunning ? '#6d5cf6' : ((r.rc!==null && r.rc!==undefined) ? '#b25e00' : '#6d5cf6');
+    }
+    const dot = $('dot-hot'); if(dot) dot.className = 'dot ' + (hotRunning ? 'on' : 'off');
+    renderHot();
+  }catch(e){}
+}
+function renderHot(){
+  const tb = $('hot-tbody'); if(!tb) return;
+  const items = hotItems || [];
+  const emp = $('hot-empty'); if(emp) emp.style.display = items.length ? 'none' : 'block';
+  tb.innerHTML = items.map(it=>{
+    const st = it.state || 'pending';
+    const col = HOT_COLOR[st] || '#b25e00';
+    const chk = hotChecked.has(it.pid) ? 'checked' : '';
+    const mat = (it.videos||0) + ((it.videos>0 && it.has_cover===false) ? ' <span style="color:#e6455a" title="缺商品主图">缺图</span>' : '');
+    return `<tr>
+      <td><input type="checkbox" ${chk} onchange="hotChk('${escapeHtml(it.pid)}', this.checked)"></td>
+      <td style="font-family:monospace">${escapeHtml(it.pid)}</td>
+      <td title="${escapeHtml(it.title||'')}">${escapeHtml((it.title||'').slice(0,42))}</td>
+      <td><span style="color:${col};font-weight:700">${escapeHtml(HOT_LABEL[st]||it.state_label||st)}</span></td>
+      <td title="${escapeHtml(it.detail||'')}">${escapeHtml((it.detail||'').slice(0,96))}</td>
+      <td>${mat}</td>
+      <td style="font-size:12px;color:var(--sub)">${escapeHtml((it.updated_at||'').slice(5,16))}</td>
+    </tr>`;
+  }).join('');
+  const ids = new Set(items.map(x=>x.pid));
+  hotChecked = new Set([...hotChecked].filter(p=>ids.has(p)));
+  const all = $('hot-selall'); if(all) all.checked = items.length>0 && hotChecked.size===items.length;
+}
+function hotChk(pid, on){
+  if(on) hotChecked.add(pid); else hotChecked.delete(pid);
+  const all = $('hot-selall'); if(all) all.checked = hotItems.length>0 && hotChecked.size===hotItems.length;
+}
+function hotSelAll(el){
+  if(el.checked) hotItems.forEach(x=>hotChecked.add(x.pid)); else hotChecked.clear();
+  renderHot();
+}
+async function hotAdd(){
+  const ids = $('hot-ids').value.trim();
+  if(!ids) return toast('请先粘贴商品ID');
+  try{
+    const r = await api('/api/hot/add', {ids});
+    const parts = [];
+    if((r.added||[]).length) parts.push('新加入 '+r.added.length+' 个');
+    if((r.reopened||[]).length) parts.push('重新打开 '+r.reopened.length+' 个');
+    if((r.skipped||[]).length) parts.push('已在队列/处理中跳过 '+r.skipped.length+' 个');
+    const msg = parts.join('，') || '没有识别到新的商品ID';
+    $('hot-add-msg').textContent = '已处理：' + msg;
+    if((r.added||[]).length || (r.reopened||[]).length) $('hot-ids').value = '';
+    toast(msg);
+    loadHot();
+  }catch(e){ toast('加入失败: '+e.message); }
+}
+async function hotRun(){
+  const acc = accValue('hot-account'); if(!acc) return;
+  const todo = (hotItems||[]).filter(x=>['pending','collected'].includes(x.state)).length;
+  if(!todo) return toast('商品库没有待处理的商品（先加入商品ID，或对已完成/失败的商品点重试）');
+  const bs = Math.max(1, Math.min(20, +$('hot-batch').value || 5));
+  const accTxt = acc==='all' ? '全部账号' : ('账号 '+acc);
+  if(!confirm(`确定开始「爆款商品发布」？\n\n发布账号：${accTxt}\n每批 ${bs} 个：先搜源素材下载 → 不在选品表的自动补录 → AI商品图生成图文挂车发布 → 千川添加源素材建计划\n当前待处理 ${todo} 个（已发布过的账号自动跳过；受每日发布上限限制）`)) return;
+  try{
+    await api('/api/hot/run', {accounts: acc, batch_size: bs});
+    toast('爆款商品发布已启动（'+accTxt+'）');
+    switchTab('hot_publish'); loadHot();
+  }catch(e){ toast('启动失败: '+e.message); }
+}
+async function hotStop(){
+  try{
+    const r = await api('/api/stop/hot_publish');
+    toast(r.msg || '已发送停止命令');
+    setTimeout(loadHot, 1500);
+  }catch(e){ toast('停止失败: '+e.message); }
+}
+async function hotRetrySelected(){
+  const pids = [...hotChecked]; if(!pids.length) return toast('请先勾选要重试/补发的商品');
+  try{
+    const r = await api('/api/hot/retry', {pids});
+    const sk = (r.skipped||[]);
+    let msg = `已重置 ${(r.reset||[]).length} 个为待处理`;
+    if(sk.length){
+      const hasPub = sk.some(x=>x.state==='published');
+      msg += `；${sk.length} 个跳过` + (hasPub ? '（「已发布·待补建」请到「千川添素材」页点补建千川）' : '（正在处理中）');
+    }
+    toast(msg); hotChecked.clear(); loadHot();
+  }catch(e){ toast('重试失败: '+e.message); }
+}
+async function hotDeleteSelected(){
+  const pids = [...hotChecked]; if(!pids.length) return toast('请先勾选要删除的商品');
+  if(!confirm(`确定从商品库删除选中的 ${pids.length} 个商品？\n（只删商品库记录，不影响素材、选品表、抖音作品、千川计划和台账）`)) return;
+  try{
+    const r = await api('/api/hot/delete', {pids});
+    toast(`已删除 ${(r.deleted||[]).length} 个` + ((r.skipped||[]).length ? `；${r.skipped.length} 个处理中未删` : ''));
+    hotChecked.clear(); loadHot();
+  }catch(e){ toast('删除失败: '+e.message); }
+}
+async function hotClearFinished(){
+  if(!confirm('清理商品库里「已完成 / 已发布待补建 / 无素材跳过 / 失败」的条目？\n（只清列表记录，不影响素材、选品表、抖音作品、千川计划和台账）')) return;
+  try{
+    const r = await api('/api/hot/clear', {scope: 'finished'});
+    toast(`已清理 ${r.deleted||0} 个`); hotChecked.clear(); loadHot();
+  }catch(e){ toast('清理失败: '+e.message); }
+}
+
 /* ============ 状态轮询 ============ */
 async function pollTasks(){
   try{
@@ -2520,6 +2736,9 @@ async function pollTasks(){
     const copyRun = t['dymatrix_gen-copy'] && t['dymatrix_gen-copy'].running;
     $('dot-xp').className = 'dot ' + ((xp && xp.running) || copyRun ? 'on':'off');
     $('dot-dm').className = 'dot ' + (dmRun_ ? 'on':'off');
+    const hotT = t['hot_publish'];
+    const dotH = $('dot-hot'); if(dotH) dotH.className = 'dot ' + (hotT && hotT.running ? 'on':'off');
+    if(curPage==='hot') loadHot();
     const st = o => o ? (o.running ? '运行中… (开始于 '+new Date(o.started*1000).toLocaleTimeString()+')'
                     : ('已结束，退出码 '+o.rc)) : '空闲';
     $('xp-status').textContent = '状态: '+st(xp);

@@ -319,7 +319,10 @@ def _publish_one(page, account, ledger, cfg, product, used_vids=None,
                 break
         else:
             sp.check_publish_verify(page, account, "图文作品", note=f"商品 {product['pid']}")
-            raise RuntimeError(f"点击发布后未离开发布页，可能发布失败: {page.url}")
+            hint = sp.publish_fail_hint(page, cfg, seq, "image")
+            extra = f"（页面提示：{hint}）" if hint else ""
+            raise RuntimeError(
+                f"点击发布后未离开发布页，可能发布失败{extra}: {page.url}")
 
     vid = sp._grab_latest_vid(page, desc, exclude=used_vids)
     if vid:

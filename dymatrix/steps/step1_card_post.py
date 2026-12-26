@@ -237,7 +237,10 @@ def publish_card(page, account, ledger, cfg, topic, root_dir=None, date_str=None
             break
     else:
         sp.check_publish_verify(page, account, "知识卡图文", note=_note)
-        raise RuntimeError(f"点击发布后未离开发布页，可能发布失败: {page.url}")
+        hint = sp.publish_fail_hint(page, cfg, seq, "card")
+        extra = f"（页面提示：{hint}）" if hint else ""
+        raise RuntimeError(
+            f"点击发布后未离开发布页，可能发布失败{extra}: {page.url}")
 
     vid = ""
     try:

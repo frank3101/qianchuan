@@ -467,6 +467,53 @@ def _backfill_cat(pid, desc):
         log(f"  类目回填失败(不影响下载): {type(e).__name__} {e}")
 
 
+def _record_new_product(pid, title, cat1=""):
+    """爆款补录: --only 指定且不在选品表的商品, 素材下载成功后写进选品表。
+    已存在同商品ID → 只补空标题; 不存在 → 表尾追加一行(来源=爆款补录)。
+    写表失败只记日志, 不影响下载。"""
+    try:
+        import process_cards as pc
+        import openpyxl
+        if not os.path.exists(XLSX):
+            return
+        wb = openpyxl.load_workbook(XLSX)
+        ws = wb.active
+        head = [c.value for c in ws[1]] if ws.max_row >= 1 else []
+        tcol = next((i for i, h in enumerate(head)
+                     if h and ("标题" in str(h) or "商品名" in str(h))), 0)
+        lcol = next((i for i, h in enumerate(head)
+                     if h and ("链接" in str(h) or "url" in str(h).lower())), 1)
+        for row in ws.iter_rows(min_row=2):
+            if len(row) <= lcol:
+                continue
+            m = re.search(r"[?&]id=(\d{15,25})", str(row[lcol].value or ""))
+            if not m or m.group(1) != str(pid):
+                continue
+            if title and len(row) > tcol and not str(row[tcol].value or "").strip():
+                row[tcol].value = title
+                pc._save_workbook(wb)
+                log(f"  选品表补录: {pid} 已补填标题")
+            return
+        bak = XLSX + ".bak-爆款补录"
+        if not os.path.exists(bak):
+            shutil.copy2(XLSX, bak)
+        pc._compact_blank_rows(ws)
+        r = [""] * max(8, len(head))
+        r[tcol] = title or ""
+        r[lcol] = ("https://haohuo.jinritemai.com/ecommerce/trade/detail/"
+                   f"index.html?id={pid}")
+        r[2] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        r[3] = "爆款补录"
+        if cat1:
+            r[5] = cat1
+        ws.append(r)
+        pc._save_workbook(wb)
+        log(f"  选品表补录: {pid} 已写进选品表（来源=爆款补录）"
+            + (f" 标题={title[:20]}" if title else "（标题待补）"))
+    except Exception as e:
+        log(f"  ! 选品表补录失败(不影响下载): {type(e).__name__} {e}")
+
+
 def find_product_videos(api, product, cats, cache):
     """返回 (video_list, 定位描述, product_info) 或 (None, 原因, None)。
     搜索词: 商品ID优先(榜单支持 ID+类目 精确搜索, 不依赖详情接口的商品名), 标题变体兜底;
@@ -1310,11 +1357,12 @@ def main():
                     continue
                 meta = api.product_meta(pid)
                 if meta and meta.get("title"):
-                    products.append({"pid": pid, "title": meta["title"], "cat1": meta.get("cat1") or ""})
+                    products.append({"pid": pid, "title": meta["title"], "cat1": meta.get("cat1") or "",
+                                     "_new": True})
                     log(f"补充商品信息: {pid} {meta['title'][:20]} 类目={meta.get('cat1')}")
                 else:
                     # 详情接口每日限次(约10次)拿不到名称/类目: 占位, 后续按商品ID全类目搜榜单
-                    products.append({"pid": pid, "title": "", "cat1": ""})
+                    products.append({"pid": pid, "title": "", "cat1": "", "_new": True})
                     log(f"  {pid} 罗盘商品信息不可用({getattr(api, 'last_err', '') or '无返回'}), "
                         f"改为按商品ID直接搜榜单")
 
@@ -1355,6 +1403,8 @@ def main():
             marker = os.path.join(out_dir, "_done.txt")
             if os.path.exists(marker):
                 log(f"[{n}/{len(products)}] {pid} 已完成, 跳过")
+                if prod.get("_new"):
+                    _record_new_product(pid, prod.get("title") or "", prod.get("cat1") or "")
                 # 早期完成的商品(或上次移除失败): 顺手补做选品车移除
                 if not args.no_cart_del:
                     info = done_info(out_dir) or {}
@@ -1565,6 +1615,8 @@ def main():
                             f"cover={os.path.basename(cpath) if cpath else 'missing'}\n"
                             f"cart={cart_msg or 'kept'}\n")
                 ok_count += 1
+                if prod.get("_new"):
+                    _record_new_product(pid, prod.get("title") or "", prod.get("cat1") or "")
             elif got == 0:
                 fail_count += 1
 

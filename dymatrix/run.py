@@ -621,7 +621,12 @@ def _summarize_run(ledger, seq, since_id, acc=None, cfg=None):
         print(f"    [warn] 汇总写文件失败: {e}")
 
 
-def run_step(step_name, seqs, cfg, pid=None, day=None):
+def run_step(step_name, seqs, cfg, pid=None, day=None, post_type=None,
+             no_fill=False):
+    """post_type: None=按账号「发布类型」自动分流；"image"/"video"=强制本次发布方式
+    （爆款商品发布固定 --post-type image：AI 商品图 → 图文挂车）。
+    no_fill: True=失败不自动补分其它商品（爆款商品发布只发指定商品，
+    避免混入选品池的其它商品）。"""
     import app_settings
     print("配置:", app_settings.brief(cfg.get("settings")))
     pool = BrowserPool(cfg)
@@ -746,11 +751,17 @@ def run_step(step_name, seqs, cfg, pid=None, day=None):
                         # image = AI 商品图 → 图文作品；video = 模板视频。
                         # 两者后续流程完全一致：千川建计划（添加商品/等权限/
                         # 自动暂停）→ 按开关设私密 → 收尾补建/兜底。
-                        is_image = (accounts_mgr.post_type(acc)
-                                    == accounts_mgr.POST_TYPE_IMAGE)
+                        # --post-type 强制时忽略账号自身的发布类型（爆款商品发布用）。
+                        if post_type in ("image", "video"):
+                            is_image = (post_type == "image")
+                        else:
+                            is_image = (accounts_mgr.post_type(acc)
+                                        == accounts_mgr.POST_TYPE_IMAGE)
                         if is_image:
                             print("    === 图文发布模式（AI 商品图 → 图文作品）"
-                                  "：与视频同流程，发完照常建千川/暂停/设私密 ===")
+                                  "：与视频同流程，发完照常建千川/暂停/设私密 ==="
+                                  + ("［--post-type 强制］"
+                                     if post_type == "image" else ""))
                         def _run_pub(page_, acc_, ledger_, cfg_, batch_):
                             if is_image:
                                 return step1i.run(page_, acc_, ledger_, cfg_,
@@ -810,6 +821,9 @@ def run_step(step_name, seqs, cfg, pid=None, day=None):
                                 break
                             if any(r.get("dry_run") for r in (r1 or [])):
                                 break        # 演练模式不补发
+                            if no_fill:
+                                # 爆款商品发布：只发指定商品，失败不补发选品池其它商品
+                                break
                             deficit = left - len(published)
                             if deficit <= 0 or rounds >= 3:
                                 break
@@ -1550,6 +1564,12 @@ def main():
                          "时照样真发，是个坑")
     ap.add_argument("--log", help="运行日志同时写入这个文件（软件界面读它显示进度）")
     ap.add_argument("--day", help="qc-fix 用：补哪天的作品（YYYY-MM-DD），默认今天")
+    ap.add_argument("--post-type", choices=["image", "video"], default=None,
+                    help="publish 用：强制发布方式（image=AI商品图→图文挂车；"
+                         "video=模板视频）。不传=按账号管理里的「发布类型」")
+    ap.add_argument("--no-fill", action="store_true",
+                    help="publish 用：指定商品失败时不自动补分选品池其它商品"
+                         "（爆款商品发布专用）")
     args = ap.parse_args()
 
     if args.log:
@@ -1706,7 +1726,8 @@ def main():
             print("[演练] 本次只准备不提交（不点发布按钮）")
     else:
         cfg = CFG
-    run_step(args.cmd, seqs, cfg, pid=args.pid, day=args.day)
+    run_step(args.cmd, seqs, cfg, pid=args.pid, day=args.day,
+             post_type=args.post_type, no_fill=args.no_fill)
 
 
 def subprocess_init():
