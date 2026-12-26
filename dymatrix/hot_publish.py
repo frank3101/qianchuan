@@ -10,7 +10,7 @@
   --mode publish  「开始批量发布」（--distribute rotate|single|multi 分配方式）：
        如还有待采集商品先自动采集（同上，无素材即删除商品库+选品表）
        再按分配方式把「待发布」商品分给账号 → run.py publish --pid ... --real
-         --post-type image --no-fill（AI 商品图→图文挂车发布 → 千川源素材建计划 → 设私密）
+       --no-fill（按账号管理「发布类型」：图文=AI 商品图挂车 / 视频=账号模板视频挂车 → 千川源素材建计划 → 设私密）
        rotate 轮转分摊：商品轮流分给各账号（每商品只发 1 个号，按剩余额度轮转）
        single 单商品单号：按账号剩余额度分配，余额多者多接，同商品不重复上多个号
        multi  单商品多号：每个商品把所有账号都发过，再轮到下一个商品
@@ -595,7 +595,7 @@ def _eval_item(pid, since, lines, seqs, cfg, rc):
         vid = hist_pub[pub_seqs[0]]
         if not missing:
             return {"state": "done", "vid": vid,
-                    "detail": f"已发布图文（账号 {','.join(map(str, pub_seqs))}）"
+                    "detail": f"已发布作品（账号 {','.join(map(str, pub_seqs))}）"
                               f" + 千川计划已建"}
         note = ""
         for _s, step, d in reversed(errs_new):
@@ -603,7 +603,7 @@ def _eval_item(pid, since, lines, seqs, cfg, rc):
                 note = d.split(":", 1)[-1].strip()[:110]
                 break
         return {"state": "published", "vid": vid,
-                "detail": f"已发布图文（账号 {','.join(map(str, pub_seqs))}），"
+                "detail": f"已发布作品（账号 {','.join(map(str, pub_seqs))}），"
                           f"千川未建：账号 {','.join(map(str, missing))}"
                           + (f"（{note}）" if note else "（可到「千川添素材」补建）")}
 
@@ -626,6 +626,8 @@ def _eval_item(pid, since, lines, seqs, cfg, rc):
             ("商品主图缺失", "商品主图缺失，无法生成AI商品图"),
             ("未找到可用", "文案生成失败"),
             ("AI 商品图生成失败", "AI 商品图生成失败"),
+            ("未绑定开头模板", "视频账号未绑定开头模板，无法发布"),
+            ("模板拼接失败", "账号模板视频拼接失败"),
     ):
         if pat in joined:
             strong = msg
@@ -769,11 +771,12 @@ def _distribute(items, plan, mode):
 
 
 def _publish_cmd(pids, account_arg):
-    """调 run.py publish 指定商品（AI 图文，失败不补分）；返回 (cfg, since, rc, lines)。"""
+    """调 run.py publish 指定商品（不传 --post-type，按账号管理里的发布类型走：
+    image=AI 商品图→图文，video=账号模板视频；失败不补分）；返回 (cfg, since, rc, lines)。"""
     cfg = _load_cfg()
     since = _last_log_id(cfg)
     cmd = [PY, "run.py", "publish", "--pid", ",".join(pids), "--real",
-           "--post-type", "image", "--no-fill"]
+           "--no-fill"]
     if str(account_arg).strip().lower() == "all":
         cmd.append("--all")
     else:
@@ -813,7 +816,7 @@ def publish_flow(items, accounts, mode):
     cfg = _load_cfg()
     say("\n" + "=" * 70)
     say(f"【发布作品+千川】待发布 {len(items)} 个商品，分配方式：{DIST_LABELS[mode]}")
-    say("    方式：AI 商品图 → 图文作品挂购物车发布 → 千川添加源素材(本地视频)建计划")
+    say("    方式：按账号管理的「发布类型」（图文=AI 商品图挂车 / 视频=账号模板视频挂车）→ 千川添加源素材(本地视频)建计划")
     say("=" * 70)
     plan, ledger, runmod = _account_plan(seqs, cfg)
     for p in plan:
@@ -840,7 +843,7 @@ def publish_flow(items, accounts, mode):
             say(f"\n[单商品多号] 第 {idx}/{len(items)} 个商品 {pid}："
                 f"依次发到所有有剩余额度的账号（{left_txt}）")
             hot_lib.update(pid, state="publishing",
-                           detail="发布中：AI图文发布 → 千川建计划…")
+                           detail="发布中：按账号发布类型（图文/视频）→ 千川建计划…")
             cfg2, since, rc, lines = _publish_cmd([pid], account_arg)
             if rc is None:
                 hot_lib.update(pid, state="collected",
@@ -866,7 +869,7 @@ def publish_flow(items, accounts, mode):
             say(f"    未分配到（今日额度为 0 或该号已发过）：{len(leftover)} 个")
         for seq, pids in assign:
             hot_lib.update_many(pids, state="publishing",
-                                detail=f"发布中（账号{seq}）：AI图文发布 → 千川建计划…")
+                                detail=f"发布中（账号{seq}）：按账号发布类型（图文/视频）→ 千川建计划…")
             cfg2, since, rc, lines = _publish_cmd(pids, str(seq))
             if rc is None:
                 hot_lib.update_many(pids, state="collected",
@@ -968,7 +971,7 @@ def _summary_notify(result, mode="publish"):
             show = "、".join(arr[:8]) + (f" 等{len(arr)}个" if len(arr) > 8 else "")
             lines.append(f"{name} {len(arr)}：{show}")
 
-    fmt("✅ 已完成(图文+千川计划)", _STATS["done"])
+    fmt("✅ 已完成(抖音作品+千川计划)", _STATS["done"])
     fmt("⚠️ 已发布·待补建千川", _STATS["published"])
     fmt("❌ 失败", _STATS["failed"])
     fmt("🗑 没搜到素材已删除（商品库+选品表）", _STATS["deleted"])

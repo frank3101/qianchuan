@@ -515,9 +515,9 @@
         <div style="flex:1;min-width:0">
           <h2 style="margin:0;display:flex;align-items:center;gap:12px"><span class="dot" id="dot-hot"></span>爆款商品发布
             <span id="ov-hot" style="font-size:15px;font-weight:700;color:#6d5cf6;background:#f2f0ff;border:1.5px solid #d8d0ff;border-radius:999px;padding:6px 18px;">空闲</span></h2>
-          <p class="desc" style="margin-top:6px">按商品ID批量执行：先「开始采集」下载罗盘/蝉选源素材（不在选品表的自动补录；没搜到素材的直接从商品库+选品表删除）→ 再「开始批量发布」按分配方式把待发布商品分给账号：AI 商品图生成图文作品挂购物车发布 → 千川添加源素材（本地视频）建计划 → 按设置暂停/设私密。可随时停止，下次点开始从待处理继续。</p>
+          <p class="desc" style="margin-top:6px">按商品ID批量执行：先「开始采集」下载罗盘/蝉选源素材（不在选品表的自动补录；没搜到素材的直接从商品库+选品表删除）→ 再「开始批量发布」按分配方式把待发布商品分给账号：<b>按账号管理的「发布类型」发布</b>（图文=AI 商品图挂购物车 / 视频=账号模板视频挂购物车）→ 千川添加源素材（本地视频）建计划 → 按设置暂停/设私密。可随时停止，下次点开始从待处理继续。</p>
           <div class="chips">
-            <span class="chip">先采集素材</span><span class="chip">无素材自动删除</span><span class="chip">3种分配方式</span><span class="chip">AI图文挂车</span><span class="chip">千川源素材建计划</span>
+            <span class="chip">先采集素材</span><span class="chip">无素材自动删除</span><span class="chip">3种分配方式</span><span class="chip">跟随账号图文/视频</span><span class="chip">千川源素材建计划</span>
           </div>
         </div>
       </div>
@@ -540,7 +540,7 @@
     <!-- 第二步：选择账号 / 分配方式并执行 -->
     <div class="card">
       <div class="secrow"><span class="steptag">第二步</span><b>选择账号与分配方式</b>
-        <span class="r">把「待发布」商品分给账号：AI 图文挂车发布 + 千川建计划</span></div>
+        <span class="r">把「待发布」商品分给账号：按账号管理的发布类型（图文/视频）挂车发布 + 千川建计划</span></div>
       <div class="pillrow" style="margin-top:8px">
         <div class="accdd" id="hot-accdd" style="flex:1;min-width:280px">
           <button type="button" class="accdd-btn" onclick="event.stopPropagation();accDdToggle('hot')">
@@ -569,7 +569,8 @@
       <div class="desc" style="margin-top:6px;line-height:1.8">
         <b>轮转分摊</b>：商品按顺序轮流分给各账号，每个商品只发 1 个账号（额度用完的账号跳过）；<br>
         <b>单商品单号</b>：按账号今日剩余额度分配，余额越多的账号接得越多，同商品不重复上多个号；<br>
-        <b>单商品多号</b>：每个商品把所有账号都发过，再轮到下一个商品（同一商品每个账号的 AI 图按账号各自生成、文案不复用，作品不重复不雷同）。<br>
+        <b>单商品多号</b>：每个商品把所有账号都发过，再轮到下一个商品（图文号用各自 AI 图、视频号用各自账号模板，文案不复用，作品不重复不雷同）。<br>
+        <b>发布方式跟随「账号管理」里的发布类型</b>：设为图文（image）的账号发 AI 商品图图文，设为视频（video）的账号发账号模板视频；两者后续都走千川源素材建计划 + 设私密。<br>
         已发布过的账号自动跳过；还有未采集商品时会先自动采集（无素材自动删除）；超出账号每日发布上限的部分保留「待发布」，下次开始继续。
       </div>
       <div class="desc" id="hot-run-msg" style="margin-top:4px"></div>
@@ -592,7 +593,7 @@
           <tbody id="hot-tbody"></tbody></table>
         <div class="tbl-empty" id="hot-empty" style="padding:22px 0">（商品库为空：在上面粘贴商品ID，点「加入商品库」）</div>
       </div>
-      <div class="desc" style="margin-top:6px">说明：状态为「已完成」表示图文作品已发布且千川计划已建；「已发布·待补建」请到「千川添素材」页点「补建千川」；「失败」可按说明处理后重试。采集时没搜到素材的商品会直接自动删除（商品库+选品表），不再保留「无素材·已跳过」（旧记录可点清理）。</div>
+      <div class="desc" style="margin-top:6px">说明：状态为「已完成」表示抖音作品已发布且千川计划已建；「已发布·待补建」请到「千川添素材」页点「补建千川」；「失败」可按说明处理后重试。采集时没搜到素材的商品会直接自动删除（商品库+选品表），不再保留「无素材·已跳过」（旧记录可点清理）。</div>
     </div>
 
     <!-- 运行日志 -->
@@ -2713,7 +2714,7 @@ async function hotRun(){
   };
   const accTxt = acc==='all' ? '全部账号' : ('账号 '+acc);
   const pendN = (hotItems||[]).filter(x=>x.state==='pending').length;
-  if(!confirm(`确定开始「爆款商品发布」？\n\n发布账号：${accTxt}\n分配方式：${DIST_TXT[dist]||dist}\n${pendN?('还有 '+pendN+' 个未采集商品，会先自动采集（无素材自动删除商品库+选品表）\n'):''}当前待处理 ${todo} 个（已发布过的账号自动跳过；受账号每日发布上限限制）`)) return;
+  if(!confirm(`确定开始「爆款商品发布」？\n\n发布账号：${accTxt}\n发布方式：跟随账号管理的「发布类型」（图文号发 AI 商品图图文 / 视频号发账号模板视频）\n分配方式：${DIST_TXT[dist]||dist}\n${pendN?('还有 '+pendN+' 个未采集商品，会先自动采集（无素材自动删除商品库+选品表）\n'):''}当前待处理 ${todo} 个（已发布过的账号自动跳过；受账号每日发布上限限制）`)) return;
   try{
     await api('/api/hot/run', {accounts: acc, distribute: dist});
     toast('爆款商品发布已启动（'+accTxt+'）');

@@ -1239,7 +1239,7 @@ def dymatrix_run(r: DymatrixReq):
     return _spawn(f"dymatrix_{r.cmd}", cmd, DM_DIR)
 
 
-# ---- 爆款商品发布（批量商品ID：搜源素材下载 → 补录选品表 → AI图文挂车发布 → 千川源素材建计划）----
+# ---- 爆款商品发布（批量商品ID：搜源素材下载 → 补录选品表 → 按账号管理发布类型（图文/视频）挂车发布 → 千川源素材建计划）----
 def _hot_lib():
     sys.path.insert(0, DM_DIR)
     import hot_lib
