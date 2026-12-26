@@ -1293,26 +1293,34 @@ def hot_list():
             "running": running,
             "rc": (t["proc"].poll() if t else None),
             "started": (t["started"] if t else None),
+            "mode": (hl.kv_get("run_mode", "") if running else ""),
             "last_accounts": hl.kv_get("last_accounts", "all"),
-            "batch_size": hl.kv_get("batch_size", "5")}
+            "last_distribute": hl.kv_get("last_distribute", "rotate")}
+
+
+def _hot_busy():
+    for nm in ("xuanpin", "dymatrix_publish"):
+        tt = TASKS.get(nm)
+        if tt and tt["proc"].poll() is None:
+            raise HTTPException(409, f"任务「{nm}」正在运行，请等它结束或先停止，再启动爆款发布")
 
 
 class HotRunReq(BaseModel):
     accounts: str = "all"
-    batch_size: int = 5
+    distribute: str = "rotate"
+    batch_size: int = 5      # 兼容旧前端，已忽略
 
 
 @app.post("/api/hot/run")
 def hot_run(r: HotRunReq):
     hl = _hot_lib()
     # 与采集/发布共用浏览器：别的采集或发布任务在跑时不并发启动
-    for nm in ("xuanpin", "dymatrix_publish"):
-        tt = TASKS.get(nm)
-        if tt and tt["proc"].poll() is None:
-            raise HTTPException(409, f"任务「{nm}」正在运行，请等它结束或先停止，再启动爆款发布")
+    _hot_busy()
     if hl.count_state("pending") + hl.count_state("collected") <= 0:
         raise HTTPException(400, "商品库没有待处理的商品（先加入商品ID，或对已完成商品点「重试/补发」）")
-    batch = max(1, min(20, int(r.batch_size or 5)))
+    dist_raw = (r.distribute or "rotate").strip()
+    if dist_raw not in ("rotate", "single", "multi"):
+        raise HTTPException(400, f"分配方式无效: {dist_raw}")
     acc_raw = (r.accounts or "all").strip()
     if not acc_raw or acc_raw.lower() == "all":
         acc = "all"
@@ -1322,13 +1330,27 @@ def hot_run(r: HotRunReq):
             raise HTTPException(400, f"账号参数无效: {acc_raw}")
         acc = ",".join(seqs)
     cmd = [sys.executable, "hot_publish.py", "--accounts", acc,
-           "--batch-size", str(batch)]
+           "--mode", "publish", "--distribute", dist_raw]
     env = dict(_path_env())
     env.update({"XP_SWITCH_ACC": "1", "PYTHONUNBUFFERED": "1"})
     res = _spawn("hot_publish", cmd, DM_DIR, env_extra=env)
     hl.kv_set("last_accounts", acc)
-    hl.kv_set("batch_size", str(batch))
-    return {**res, "ok": True, "accounts": acc, "batch_size": batch}
+    hl.kv_set("last_distribute", dist_raw)
+    return {**res, "ok": True, "accounts": acc, "distribute": dist_raw}
+
+
+@app.post("/api/hot/collect")
+def hot_collect():
+    """「开始采集」：采集商品库所有待采集商品素材（无素材删除商品库+选品表）。"""
+    hl = _hot_lib()
+    _hot_busy()
+    if hl.count_state("pending") <= 0:
+        raise HTTPException(400, "商品库没有「待采集」的商品（先粘贴商品ID并点「加入商品库」）")
+    cmd = [sys.executable, "hot_publish.py", "--mode", "collect"]
+    env = dict(_path_env())
+    env.update({"XP_SWITCH_ACC": "1", "PYTHONUNBUFFERED": "1"})
+    res = _spawn("hot_publish", cmd, DM_DIR, env_extra=env)
+    return {**res, "ok": True}
 
 
 class HotPidsReq(BaseModel):

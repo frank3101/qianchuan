@@ -249,6 +249,13 @@ def delete_items(pids):
     return {"deleted": deleted, "skipped": skipped}
 
 
+def remove(pid):
+    """无条件删除一个商品条目（「开始采集」确认无素材时用）。"""
+    with _conn() as c:
+        n = c.execute("DELETE FROM hot_items WHERE pid=?", (str(pid),)).rowcount
+    return n > 0
+
+
 def clear_items(scope="finished"):
     with _conn() as c:
         if scope == "all":
