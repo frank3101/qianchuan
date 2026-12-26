@@ -515,9 +515,9 @@
         <div style="flex:1;min-width:0">
           <h2 style="margin:0;display:flex;align-items:center;gap:12px"><span class="dot" id="dot-hot"></span>爆款商品发布
             <span id="ov-hot" style="font-size:15px;font-weight:700;color:#6d5cf6;background:#f2f0ff;border:1.5px solid #d8d0ff;border-radius:999px;padding:6px 18px;">空闲</span></h2>
-          <p class="desc" style="margin-top:6px">按商品ID批量执行：先「开始采集」下载罗盘/蝉选源素材（不在选品表的自动补录；没搜到素材的直接从商品库+选品表删除）→ 再「开始批量发布」按分配方式把待发布商品分给账号：<b>按账号管理的「发布类型」发布</b>（图文=AI 商品图挂购物车 / 视频=账号模板视频挂购物车）→ 千川添加源素材（本地视频）建计划 → 按设置暂停/设私密。可随时停止，下次点开始从待处理继续。</p>
+          <p class="desc" style="margin-top:6px">按商品ID批量执行：先「开始采集」下载罗盘/蝉选源素材（不在选品表的自动补录；没搜到素材的直接从商品库+选品表删除）→ 再「开始批量发布」按分配方式把待发布商品分给账号：<b>按账号管理的「发布类型」发布</b>（图文=AI 商品图挂购物车 / 视频=账号模板视频挂购物车）→ 千川添加源素材（本地视频）建计划 → 按设置暂停/设私密。也可直接点第二步的「⚡ 一键采集+发布」：自动采集完全部待采集商品后立即开始批量发布。可随时停止，下次点开始从待处理继续。</p>
           <div class="chips">
-            <span class="chip">先采集素材</span><span class="chip">无素材自动删除</span><span class="chip">3种分配方式</span><span class="chip">跟随账号图文/视频</span><span class="chip">千川源素材建计划</span>
+            <span class="chip">先采集素材</span><span class="chip">无素材自动删除</span><span class="chip">一键采集+发布</span><span class="chip">3种分配方式</span><span class="chip">跟随账号图文/视频</span><span class="chip">千川源素材建计划</span>
           </div>
         </div>
       </div>
@@ -557,7 +557,7 @@
           <input type="hidden" id="hot-account" value="all">
         </div>
         <span class="pill" style="margin:0">分配方式
-          <select id="hot-distribute" style="margin-left:6px;padding:4px 8px;border:1.5px solid var(--line);border-radius:8px;font-size:13px;background:#fff">
+          <select id="hot-distribute" onchange="hotDistSync('main')" style="margin-left:6px;padding:4px 8px;border:1.5px solid var(--line);border-radius:8px;font-size:13px;background:#fff">
             <option value="rotate">轮转分摊</option>
             <option value="single">单商品单号</option>
             <option value="multi">单商品多号</option>
@@ -574,6 +574,17 @@
         已发布过的账号自动跳过；还有未采集商品时会先自动采集（无素材自动删除）；超出账号每日发布上限的部分保留「待发布」，下次开始继续。
       </div>
       <div class="desc" id="hot-run-msg" style="margin-top:4px"></div>
+      <div class="pillrow" style="margin-top:10px;padding-top:10px;border-top:1px dashed var(--line);align-items:center">
+        <button class="btn hot" id="hot-auto-btn" style="margin:0" onclick="hotAuto()">⚡ 一键采集+发布</button>
+        <span class="pill" style="margin:0">分配方式
+          <select id="hot-auto-distribute" onchange="hotDistSync('auto')" style="margin-left:6px;padding:4px 8px;border:1.5px solid var(--line);border-radius:8px;font-size:13px;background:#fff">
+            <option value="rotate">轮转分摊</option>
+            <option value="single">单商品单号</option>
+            <option value="multi">单商品多号</option>
+          </select>
+        </span>
+        <span class="desc" style="margin:0;line-height:1.7">自动采集商品库所有「待采集」商品（无素材自动删除商品库+选品表）→ 采集完成后立即按上方账号与这里选择的分配方式批量发布，中间无需再手动点「开始采集」。</span>
+      </div>
     </div>
 
     <!-- 商品库 -->
@@ -2614,7 +2625,13 @@ function ppChoose(){
 }
 
 /* ============ 🔥 爆款商品发布 ============ */
-let hotItems = [], hotChecked = new Set(), hotRunning = false;
+let hotItems = [], hotChecked = new Set(), hotRunning = false, hotDistInit = false;
+function hotDistSync(src){
+  const a = $('hot-distribute'), b = $('hot-auto-distribute');
+  if(!a || !b) return;
+  if(src === 'auto') a.value = b.value; else b.value = a.value;
+  hotDistInit = true;
+}
 const HOT_LABEL = {pending:'待采集', collecting:'采集中', collected:'待发布', publishing:'发布中',
                    done:'已完成', published:'已发布·待补建', no_material:'无素材·已跳过', failed:'失败'};
 const HOT_COLOR = {pending:'#b25e00', collecting:'#6d5cf6', collected:'#0e7de6', publishing:'#6d5cf6',
@@ -2629,15 +2646,23 @@ async function loadHot(){
   try{
     const r = await api('/api/hot/list');
     hotItems = r.items || []; hotRunning = !!r.running;
+    if(!hotDistInit && r.last_distribute){
+      const da = $('hot-distribute'), db = $('hot-auto-distribute');
+      if(da) da.value = r.last_distribute;
+      if(db) db.value = r.last_distribute;
+      hotDistInit = true;
+    }
     const sm = r.summary || {};
     $('hot-summary').textContent = `共 ${sm.total||hotItems.length} 个：待采集 ${sm.pending||0} · 采集中 ${sm.collecting||0} · 待发布 ${sm.collected||0} · 发布中 ${sm.publishing||0} · 已完成 ${sm.done||0} · 已发布待补建 ${sm.published||0} · 无素材跳过 ${sm.no_material||0} · 失败 ${sm.failed||0}`;
     const runBtn = $('hot-run-btn');
     if(runBtn){ runBtn.disabled = hotRunning; runBtn.style.opacity = hotRunning ? .5 : 1; }
     const colBtn = $('hot-collect-btn');
     if(colBtn){ colBtn.disabled = hotRunning; colBtn.style.opacity = hotRunning ? .5 : 1; }
+    const autoBtn = $('hot-auto-btn');
+    if(autoBtn){ autoBtn.disabled = hotRunning; autoBtn.style.opacity = hotRunning ? .5 : 1; }
     const ov = $('ov-hot');
     if(ov){
-      const runTxt = r.mode === 'collect' ? '采集中…' : '发布中…';
+      const runTxt = r.mode === 'collect' ? '采集中…' : (r.mode === 'both' ? '采集+发布中…' : '发布中…');
       ov.textContent = hotRunning ? runTxt : ((r.rc!==null && r.rc!==undefined) ? '已结束，退出码 '+r.rc : '空闲');
       ov.style.color = hotRunning ? '#6d5cf6' : ((r.rc!==null && r.rc!==undefined) ? '#b25e00' : '#6d5cf6');
     }
@@ -2717,6 +2742,26 @@ async function hotRun(){
   try{
     await api('/api/hot/run', {accounts: acc, distribute: dist});
     toast('爆款商品发布已启动（'+accTxt+'）');
+    switchTab('hot_publish'); loadHot();
+  }catch(e){ toast('启动失败: '+e.message); }
+}
+async function hotAuto(){
+  const acc = accValue('hot-account'); if(!acc) return;
+  const pendN = (hotItems||[]).filter(x=>x.state==='pending').length;
+  const colN = (hotItems||[]).filter(x=>x.state==='collected').length;
+  if(!pendN && !colN) return toast('商品库没有待处理的商品（先加入商品ID，或对已完成/失败的商品点重试）');
+  const autoDist = $('hot-auto-distribute');
+  const dist = autoDist ? autoDist.value : ($('hot-distribute').value || 'rotate');
+  const DIST_TXT = {
+    rotate: '轮转分摊（商品轮流分给各账号，每个商品只发 1 个号）',
+    single: '单商品单号（按账号剩余额度分配，余额多的多接，同商品不重复上多个号）',
+    multi: '单商品多号（每个商品发完所有账号再轮到下一个商品）'
+  };
+  const accTxt = acc==='all' ? '全部账号' : ('账号 '+acc);
+  if(!confirm(`确定开始「⚡ 一键采集+发布」？\n\n第 1 步：自动采集商品库所有「待采集」商品（当前 ${pendN} 个）\n（罗盘/蝉选搜源素材；不在选品表的自动补录；⚠ 没搜到素材的直接从商品库删除并从选品表同步删除，企微通知）\n\n第 2 步：采集完成后立即批量发布「待发布」商品（当前 ${colN} 个）\n发布账号：${accTxt}\n发布方式：跟随账号管理的「发布类型」（图文号发 AI 商品图图文 / 视频号发账号模板视频）\n分配方式：${DIST_TXT[dist]||dist}\n（已发布过的账号自动跳过；受账号每日发布上限限制，超出部分保留「待发布」）`)) return;
+  try{
+    await api('/api/hot/run', {accounts: acc, distribute: dist, mode: 'both'});
+    toast('一键采集+发布已启动（'+accTxt+'）');
     switchTab('hot_publish'); loadHot();
   }catch(e){ toast('启动失败: '+e.message); }
 }

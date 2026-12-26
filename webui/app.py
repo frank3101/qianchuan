@@ -1308,6 +1308,7 @@ def _hot_busy():
 class HotRunReq(BaseModel):
     accounts: str = "all"
     distribute: str = "rotate"
+    mode: str = "publish"    # publish=开始批量发布；both=一键采集+发布（先采集全部待采集商品再发布）
     batch_size: int = 5      # 兼容旧前端，已忽略
 
 
@@ -1321,6 +1322,9 @@ def hot_run(r: HotRunReq):
     dist_raw = (r.distribute or "rotate").strip()
     if dist_raw not in ("rotate", "single", "multi"):
         raise HTTPException(400, f"分配方式无效: {dist_raw}")
+    mode_raw = (r.mode or "publish").strip()
+    if mode_raw not in ("publish", "both"):
+        raise HTTPException(400, f"运行模式无效: {mode_raw}")
     acc_raw = (r.accounts or "all").strip()
     if not acc_raw or acc_raw.lower() == "all":
         acc = "all"
@@ -1330,13 +1334,13 @@ def hot_run(r: HotRunReq):
             raise HTTPException(400, f"账号参数无效: {acc_raw}")
         acc = ",".join(seqs)
     cmd = [sys.executable, "hot_publish.py", "--accounts", acc,
-           "--mode", "publish", "--distribute", dist_raw]
+           "--mode", mode_raw, "--distribute", dist_raw]
     env = dict(_path_env())
     env.update({"XP_SWITCH_ACC": "1", "PYTHONUNBUFFERED": "1"})
     res = _spawn("hot_publish", cmd, DM_DIR, env_extra=env)
     hl.kv_set("last_accounts", acc)
     hl.kv_set("last_distribute", dist_raw)
-    return {**res, "ok": True, "accounts": acc, "distribute": dist_raw}
+    return {**res, "ok": True, "accounts": acc, "distribute": dist_raw, "mode": mode_raw}
 
 
 @app.post("/api/hot/collect")

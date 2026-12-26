@@ -11,6 +11,8 @@
        如还有待采集商品先自动采集（同上，无素材即删除商品库+选品表）
        再按分配方式把「待发布」商品分给账号 → run.py publish --pid ... --real
        --no-fill（按账号管理「发布类型」：图文=AI 商品图挂车 / 视频=账号模板视频挂车 → 千川源素材建计划 → 设私密）
+  --mode both     「一键采集+发布」：一步完成「采集商品库全部待采集商品 → 立即批量发布」
+       （第 1 步同 collect；第 2 步同 publish，发布方式/分配方式规则一致）
        rotate 轮转分摊：商品轮流分给各账号（每商品只发 1 个号，按剩余额度轮转）
        single 单商品单号：按账号剩余额度分配，余额多者多接，同商品不重复上多个号
        multi  单商品多号：每个商品把所有账号都发过，再轮到下一个商品
@@ -916,13 +918,22 @@ def _collect_pending():
 def _loop(accounts, mode, distribute):
     if mode == "collect":
         return _collect_pending()
-    # 发布前若有未采集商品，先自动采集（与「开始采集」同逻辑：无素材即删除）
+    # 「开始批量发布」/「一键采集+发布」：发布前若有未采集商品，先自动采集（同「开始采集」逻辑：无素材即删除）
     pend_n = hot_lib.count_state("pending")
+    if mode == "both":
+        say("\n" + "=" * 70)
+        say("【一键采集+发布 · 第 1 步】采集商品库所有「待采集」商品"
+            + (f"（当前 {pend_n} 个）" if pend_n else "（当前没有待采集商品，跳过采集）"))
+        say("=" * 70)
     if pend_n:
         say(f"[发布] 还有 {pend_n} 个未采集商品，先自动采集（无素材自动删除）…")
         r = _collect_pending()
         if r == "paused":
             return "paused"
+    if mode == "both":
+        say("\n" + "=" * 70)
+        say("【一键采集+发布 · 第 2 步】开始批量发布「待发布」商品")
+        say("=" * 70)
     items = [it for it in hot_lib.list_items() if it["state"] == "collected"]
     if not items:
         say("[发布] 商品库没有「待发布」的商品（可能未采集到素材或已全部发完）")
@@ -960,7 +971,8 @@ def _summary_notify(result, mode="publish"):
              "error": "[爆款商品发布] 异常结束，详见运行日志"}.get(
                  result, "[爆款商品发布] 商品库没有待处理商品"))
         return
-    lines = ["【爆款商品发布】批量任务结束"]
+    lines = ["【爆款商品发布·一键采集+发布】批量任务结束" if mode == "both"
+             else "【爆款商品发布】批量任务结束"]
     if result == "limit":
         lines.append("⏸ 今日发布上限已用完：剩余商品保留「待发布」，明天再点开始执行继续")
     elif result == "paused":
@@ -985,14 +997,14 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--accounts", default="all",
                     help="all 或账号序号逗号分隔（如 1,3,5）")
-    ap.add_argument("--mode", choices=["publish", "collect"], default="publish",
-                    help="collect=只采集（开始采集）；publish=开始批量发布")
+    ap.add_argument("--mode", choices=["publish", "collect", "both"], default="publish",
+                    help="collect=只采集（开始采集）；publish=开始批量发布；both=一键采集+发布（先采集再发布）")
     ap.add_argument("--distribute", choices=list(DIST_LABELS), default="rotate",
                     help="publish 分配方式：rotate 轮转分摊 / single 单商品单号 / multi 单商品多号")
     ap.add_argument("--batch-size", type=int, default=5,
                     help="兼容旧参数（已不使用，采集内部固定每批 %d 个）" % COLLECT_CHUNK)
     args = ap.parse_args()
-    mode = "collect" if args.mode == "collect" else "publish"
+    mode = args.mode if args.mode in ("publish", "collect", "both") else "publish"
     distribute = args.distribute if args.distribute in DIST_LABELS else "rotate"
     signal.signal(signal.SIGTERM, _on_term)
     try:
@@ -1010,7 +1022,8 @@ def main():
                 "（无素材的从商品库+选品表删除）")
         else:
             hot_lib.kv_set("last_distribute", distribute)
-            say(f"[爆款商品发布] 启动「开始批量发布」：账号={args.accounts}，"
+            label = "一键采集+发布" if mode == "both" else "开始批量发布"
+            say(f"[爆款商品发布] 启动「{label}」：账号={args.accounts}，"
                 f"分配方式={DIST_LABELS[distribute]}")
         result = _loop(args.accounts, mode, distribute)
     except SystemExit:
