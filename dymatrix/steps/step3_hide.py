@@ -106,22 +106,35 @@ def _select_card(page, vid):
 
 
 def set_public(page, account, ledger, vid):
-    """把作品改回公开（逐条模式自救：素材传完提前设了私密、
-    但计划没提交成 → 千川重建要求「作品公开」才能添加商品，
-    必须先改回公开，建成后再重新设私密）。
-    作品本来就在作品tab（已公开）→ 直接返回。"""
+    """确认作品是否公开；被隐藏（私密）则改回公开并校验。
+
+    2026-12-26 用户规则：千川添加商品前，先到抖音页面确认该商品挂车的
+    作品是否被隐藏；被隐藏就先设为公开，再回千川添加商品。
+    - 每次都重新打开个人主页：保证从默认「作品」tab 开始判断，避免复用
+      标签页残留在「私密」tab 时把公开作品误判成被隐藏。
+    - 作品 tab 有卡片 = 已公开，直接返回 "already"。
+    - 作品 tab 没有 → 切「私密」tab 找到 → 批量管理 → 权限设置 → 公开
+      → 确认 → 重新加载校验卡片回到作品 tab，返回 "changed"。
+    找不到/改不成功会抛异常。"""
     seq = account["seq"]
-    _ensure_self_page(page)
+    page.goto(SELF_URL, wait_until="domcontentloaded", timeout=60000)
+    page.wait_for_timeout(5000)
     if _card_on_page(page, vid):
         ledger.log(seq, "step3_hide_video", True,
                    f"aweme={vid} 已在作品tab（公开），无需改回")
-        return
-    # 私密作品在「私密」tab：切过去再找
+        print(f"    [查公开] {vid} 在作品tab（公开），直接添加商品")
+        return "already"
+    print(f"    [查公开] {vid} 不在作品tab（被隐藏）→ 去「私密」tab 改回公开…")
+    # 私密作品在「私密作品」tab（2026-12-26 实测页面文案是「私密作品」，
+    # 不是「私密」；点击后 URL 带 showSubTab=private_post）：切过去再找
     try:
-        page.get_by_text("私密", exact=True).first.click(timeout=T)
+        try:
+            page.get_by_text("私密作品", exact=True).first.click(timeout=T)
+        except Exception:
+            page.get_by_text("私密", exact=True).first.click(timeout=T)
         page.wait_for_timeout(3000)
     except Exception as e:
-        raise RuntimeError(f"找不到「私密」tab：{str(e)[:100]}")
+        raise RuntimeError(f"找不到「私密作品」tab：{str(e)[:100]}")
     if not _card_on_page(page, vid):
         for _ in range(3):
             page.mouse.wheel(0, 400)
@@ -150,16 +163,20 @@ def set_public(page, account, ledger, vid):
     btn.click(timeout=T)
     page.wait_for_timeout(3000)
 
-    # 验证：回到作品tab，该卡片应重新出现
-    page.reload(wait_until="domcontentloaded", timeout=60000)
-    page.wait_for_timeout(6000)
-    if _card_on_page(page, vid):
-        ledger.log(seq, "step3_hide_video", True,
-                   f"aweme={vid} 已改回公开（作品tab卡片已恢复）")
-        print(f"    [改公开] {vid} 已改回公开")
-    else:
-        print(f"    [改公开] {vid} 提交后未在作品tab确认到卡片，"
-              "继续流程（稍后统一检查）")
+    # 验证：回默认「作品」tab（不能 reload——当前 URL 带 showSubTab=private_post，
+    # reload 会停留在私密作品 tab），该卡片应重新出现在作品 tab（最多重试 3 次）
+    for _ in range(3):
+        page.goto(SELF_URL, wait_until="domcontentloaded", timeout=60000)
+        page.wait_for_timeout(5000)
+        if _card_on_page(page, vid):
+            ledger.log(seq, "step3_hide_video", True,
+                       f"aweme={vid} 已改回公开（作品tab卡片已恢复）")
+            print(f"    [改公开] {vid} 已改回公开（作品tab卡片已恢复）")
+            return "changed"
+        page.wait_for_timeout(2500)
+    ledger.log(seq, "step3_hide_video", False,
+               f"aweme={vid} 已提交改公开，但未在作品tab确认到卡片（可能同步延迟）")
+    raise RuntimeError(f"作品 {vid} 已提交改公开，但未在作品tab确认到卡片")
 
 
 def _hide_one(page, account, ledger, vid):

@@ -503,15 +503,16 @@ def _hide_prev_night_vids(pool, page, acc, ledger, cfg, flow=None):
 
 
 def _unhide_vids(pool, acc, ledger, vids, state=None):
-    """补建千川前把要补建商品的作品改回公开（2026-11-24 用户规则：
-    批量模式最终会把作品全部隐藏，千川建计划要求作品公开）。
-    2026-11-25 用户规则：不再一次性把全部待补建商品改公开，而是每条
-    「公开→建→隐藏」循环，公开窗口缩到单条建计划的几分钟。
+    """千川「添加商品」前，把该商品挂车的作品确认/改回公开
+    （2026-12-26 用户规则：所有账号所有商品；先到抖音页面确认作品是否被
+    隐藏，被隐藏则先设为公开，再添加商品，避免「商品不可投/搜不到」）。
+    2026-11-25 用户规则：不一次性把全部待补建商品改公开，而是每条
+    「确认/改公开→添加商品/建计划→隐藏」循环，公开窗口缩到单条建计划的几分钟。
     幂等：作品本来就在作品 tab（公开）的 set_public 直接跳过。
     state: 可选 {"page": ...}，跨多次调用复用同一独立标签页
     （逐条补建几十条时避免每条都新开一个标签页）。
     用独立标签页操作抖音主页，绝不 fresh_page（会关掉千川正用的页面）；
-    单条失败只记日志不中断——失败的商品补建会撞「商品不可投」，
+    单条失败只记日志不中断——失败的商品添加会撞「商品不可投」，
     step2 按失败处理。"""
     vids = [v for v in dict.fromkeys(vids or []) if v]
     if not vids:
@@ -534,15 +535,18 @@ def _unhide_vids(pool, acc, ledger, vids, state=None):
     if state is not None:
         state["page"] = hp
     if hp is None:
-        print("    [改公开] 页面打不开，跳过改公开"
-              "（补建可能撞「商品不可投」，稍后再试）")
+        print("    [查公开] 页面打不开，跳过查公开"
+              "（添加商品可能撞「商品不可投」，稍后再试）")
         return
-    print(f"    [改公开] 补建前先把该商品 {len(vids)} 条作品改回公开…")
+    print(f"    [查公开] 添加商品前先到抖音确认该商品 {len(vids)} 条作品是否被隐藏…")
+    changed = False
     for vid in vids:
         try:
-            step3.set_public(hp, acc, ledger, vid)
+            if step3.set_public(hp, acc, ledger, vid) == "changed":
+                changed = True
         except Exception as e:
-            print(f"    [改公开失败] {vid}: {str(e)[:140]}")
+            print(f"    [查公开失败] {vid}: {str(e)[:140]}")
+    return changed         # True = 本次确实把被隐藏的作品改回了公开
 
 
 def _summarize_run(ledger, seq, since_id, acc=None, cfg=None):
@@ -845,6 +849,16 @@ def run_step(step_name, seqs, cfg, pid=None, day=None):
                                    if r.get("vid")}
                         hidden_ok = set()
                         hide_state = {"page": None}
+                        # 2026-12-26 用户规则：千川添加商品前，先到抖音确认
+                        # 作品是否被隐藏；隐藏则先改回公开再添加商品。
+                        unhide_state = {"page": None}
+
+                        def _unhide_pid(pid):
+                            vid = pub_vid.get(pid)
+                            if vid:
+                                return _unhide_vids(pool, acc, ledger, [vid],
+                                                    state=unhide_state)
+                            return False
 
                         def _hide_pid(pid):
                             """step2 每建完一条计划后回调：把该作品设私密。
@@ -907,6 +921,7 @@ def run_step(step_name, seqs, cfg, pid=None, day=None):
                                                   pause_fn=_make_pause_one(
                                                       pool, acc, ledger, seq)
                                                   if flow["auto_pause"] else None,
+                                                  before_fn=_unhide_pid,
                                                   after_fn=_hide_pid)
                             except Exception as e:
                                 # 建计划中途浏览器挂了不能直接结束流程：
@@ -941,6 +956,7 @@ def run_step(step_name, seqs, cfg, pid=None, day=None):
                                                 pause_fn=_make_pause_one(
                                                     pool, acc, ledger, seq)
                                                 if flow["auto_pause"] else None,
+                                                before_fn=_unhide_pid,
                                                 after_fn=_hide_pid) or []
                                     except Exception as e2:
                                         print(f"    [千川续建失败] "
@@ -1089,8 +1105,9 @@ def run_step(step_name, seqs, cfg, pid=None, day=None):
                         def _unhide_one(pid):
                             vid = pub_vid.get(pid)
                             if vid:
-                                _unhide_vids(pool, acc, ledger, [vid],
-                                             state=unhide_state)
+                                return _unhide_vids(pool, acc, ledger, [vid],
+                                                    state=unhide_state)
+                            return False
 
                         qc_ok = step2.run(page, acc, ledger, cfg, todo,
                                           pool=pool,
@@ -1205,8 +1222,9 @@ def run_step(step_name, seqs, cfg, pid=None, day=None):
                 def _unhide_one_s(pid, _vm=vid_map):
                     vid = _vm.get(pid)
                     if vid:
-                        _unhide_vids(pool, acc_j, ledger, [vid],
-                                     state=ustate_s)
+                        return _unhide_vids(pool, acc_j, ledger, [vid],
+                                            state=ustate_s)
+                    return False
 
                 def _hide_one_s(pid, _vm=vid_map):
                     """建完一条计划立刻把该作品设回私密（同逐条补建）"""

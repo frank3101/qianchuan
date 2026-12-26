@@ -33,6 +33,7 @@ T = 20000
 HOME_URL = "https://qianchuan.jinritemai.com/"
 SYNC_WAIT_SEC = 600          # 等抖音作品审核同步进「我的视频」的最长时间
 UPLOAD_WAIT_SEC = 2400       # 等素材视频上传/转码的最长时间
+UNHID_WAIT_SEC = 360         # 刚把被隐藏作品改回公开后，等千川挂车状态同步的预算
 
 
 class QcNotLoggedIn(RuntimeError):
@@ -113,13 +114,13 @@ def run(page, account, ledger, cfg, products, pool=None, pause_fn=None,
     unhide_fn: 提前设私密的商品重建时遇「商品不可投」→ 千川要求作品公开
               才能添加 → 调 unhide_fn(pid) 把作品改回公开再重试；
               建成后 after_fn 会重新设私密。改回公开失败则按失败处理。
-    before_fn: 每条商品开始建计划前调用 before_fn(pid)（2026-11-25 用户
-              规则：不要把全部待补建商品一口气全部改公开再逐条建——几十
-              条作品同时公开、逐条要 4~5 分钟/条，公开窗口太长容易跳
-              违规。改成「公开这一条 → 建这条 → after_fn 立刻隐藏 →
-              下一条」，单条作品公开时间从几小时缩到几分钟）。回调内部
-              自行吞掉异常，失败不影响建计划（千川撞「商品不可投」时
-              会走原有重试/失败路径）。
+    before_fn: 每条商品「添加商品」之前调用 before_fn(pid)（2026-12-26 用户
+              规则，所有账号所有商品）：先到抖音页面确认该商品挂车的作品
+              是否被隐藏，被隐藏则先设为公开，再回千川添加商品，避免
+              「商品不可投/暂无可选商品」。逐条模式仍是「公开这一条 →
+              添加商品/建计划 → after_fn 立刻隐藏 → 下一条」，单条作品
+              公开时间最短。回调内部自行吞掉异常，失败不影响建计划
+              （千川撞「商品不可投」时会走原有重试/失败路径）。
     perm_forever: 「店铺全域投放权限还没生效」时一直等下去（每 60 秒刷新
               重试，无预算上限），直到能添加为止——逐条模式专用
               （2026-11-17 用户规则：这条流程走完才轮到下一条作品）。
@@ -191,6 +192,15 @@ def run(page, account, ledger, cfg, products, pool=None, pause_fn=None,
                 _goto_create(page, create_url)
             title = _qc_title(ledger, cfg, pid, p)
             vids = _upload_materials(cfg, p)     # 该商品全部素材视频（全域/乘方一致）
+            # 2026-12-26 用户规则（所有账号所有商品）：添加商品前，先到抖音
+            # 页面确认该商品挂车的作品是否被隐藏——被隐藏则先设为公开，
+            # 再回千川添加商品（作品私密时千川必报「商品不可投/暂无可选商品」）。
+            if before_fn:
+                try:
+                    if before_fn(pid):      # 刚把被隐藏的作品改回公开
+                        p["_just_unhid"] = True
+                except Exception as e_b:
+                    print(f"    [添加前查公开失败] {pid}: {str(e_b)[:120]}")
             display_id = _add_product(page, pid)  # 添加商品及搜不到/已存在/不可投处理完全共用
             is_cf = plan_type == accounts_mgr.QC_PLAN_CHENGFANG
             if is_cf:
@@ -200,13 +210,6 @@ def run(page, account, ledger, cfg, products, pool=None, pause_fn=None,
                 _set_budget(page, budget)
                 _material_mode(page)
                 _pick_product_dropdown(page, pid, p, alt_id=display_id)
-            # 2026-11-25 用户规则：逐条改公开——建这条计划前才把该商品
-            # 作品改回公开，建完（after_fn）立刻隐藏，再轮下一条。
-            if before_fn:
-                try:
-                    before_fn(pid)
-                except Exception as e_b:
-                    print(f"    [改公开失败] {pid}: {str(e_b)[:120]}")
             if is_cf:
                 # 上传/确定与全域一致：只传素材，不从「我的视频」选主页作品
                 n_ok = _upload_videos(page, vids, fx_ok=False)
@@ -515,15 +518,19 @@ def run(page, account, ledger, cfg, products, pool=None, pause_fn=None,
                         create_url = ""
                         continue
                 waited = ready_waited.get(pid, 0)
-                if waited < ready_wait_sec:
-                    chunk = min(60, ready_wait_sec - waited)
+                # 刚把被隐藏的作品改回公开 → 千川挂车/可投状态同步可能要几分钟，
+                # 给更长的等待预算（2026-12-26 用户规则：先改公开再添加商品）
+                budget = (max(ready_wait_sec, UNHID_WAIT_SEC)
+                          if p.get("_just_unhid") else ready_wait_sec)
+                if waited < budget:
+                    chunk = min(60, budget - waited)
                     ready_waited[pid] = waited + chunk
                     ledger.log(account["seq"], "step2_publish_plan", False,
                                f"pid={pid}: {msg[:80]}"
                                f"（商品还不可添加，等 {chunk} 秒后重试）")
                     print(f"    [千川] {pid}: 商品还不可添加（{msg[:60]}），"
                           f"等 {chunk} 秒后刷新重试"
-                          f"（已等 {ready_waited[pid]}/{ready_wait_sec} 秒）…")
+                          f"（已等 {ready_waited[pid]}/{budget} 秒）…")
                     _sleep(chunk)
                     create_url = ""
                     continue        # 不 pop，当前商品重试
@@ -556,8 +563,9 @@ def run(page, account, ledger, cfg, products, pool=None, pause_fn=None,
             if ("商品不可投" in msg) and (pid not in retried):
                 retried.add(pid)
                 p["_wait_sync"] = True
-                # 逐条模式（预算大）等得更久一点：刚发完的作品同步慢
-                p["_wait_sync_sec"] = 180 if ready_wait_sec > 60 else 60
+                # 逐条模式（预算大）等得更久一点：刚发完/刚改公开的作品同步慢
+                p["_wait_sync_sec"] = (180 if (ready_wait_sec > 60
+                                               or p.get("_just_unhid")) else 60)
                 todo.append(p)
                 requeued = True
                 print(f"    [千川] {pid} 授权可能还没同步，"
@@ -1596,19 +1604,122 @@ def _pick_fx_video(page, ledger, pid, title):
     raise RuntimeError(f"主页视频未选中（弹窗显示 已选择 {m.group(1)}）")
 
 
+_CLICK_UPLOAD_JS = """() => {
+    const spans = [...document.querySelectorAll('span')]
+        .filter(e => e.getBoundingClientRect().width > 0
+            && e.textContent.trim() === '点击上传');
+    if (!spans.length) throw new Error('找不到「点击上传」链接');
+    spans[spans.length - 1].click();
+}"""
+
+_UPLOAD_HOOK_JS = """() => {
+    if (window.__pwUploadClickHooked) return;
+    window.__pwUploadClickHooked = true;
+    const orig = HTMLInputElement.prototype.click;
+    window.__pwOrigInputClick = orig;
+    HTMLInputElement.prototype.click = function() {
+        if (this.type === 'file') {
+            try {
+                this.setAttribute('data-pw-upload-target', '1');
+                this.style.display = 'none';
+                try { this.remove = function() {}; } catch (e) {}
+                if (!this.isConnected && document.body) document.body.appendChild(this);
+                window.__pwUploadInput = this;
+            } catch (e) {}
+            return;   // 不弹系统文件框，随后用原生 CDP 注入本地路径
+        }
+        return orig.apply(this, arguments);
+    };
+    window.__pwUploadWatcher = setInterval(() => {
+        const el = window.__pwUploadInput;
+        if (el && !el.isConnected && document.body) {
+            try { document.body.appendChild(el); } catch (e) {}
+        }
+    }, 200);
+}"""
+
+_UPLOAD_HOOK_CLEANUP_JS = """() => {
+    try {
+        if (window.__pwUploadWatcher) {
+            clearInterval(window.__pwUploadWatcher);
+            window.__pwUploadWatcher = null;
+        }
+        if (window.__pwOrigInputClick) {
+            HTMLInputElement.prototype.click = window.__pwOrigInputClick;
+        }
+        window.__pwUploadClickHooked = false;
+        const el = window.__pwUploadInput;
+        if (el) el.style.display = 'none';
+    } catch (e) {}
+}"""
+
+
+def _inject_files_via_hook(page, paths):
+    """大文件绕过 Playwright 50MB 远程上限（2026-12-26 实测可行）。
+
+    千川点「点击上传」时会临时创建一个 input[type=file]、click() 后从 DOM
+    移除（Playwright 拿到的 FileChooser.element 已 isConnected=False），
+    且 connect_over_cdp 下 fc.set_files 对 >50MB 文件直接报
+    「Cannot transfer files larger than 50Mb to a browser not co-located」。
+    做法：先钩住 HTMLInputElement.prototype.click，捕获文件 input 并保持
+    挂在 DOM（不弹系统文件框）；再用原生 CDP Runtime.evaluate 拿 objectId，
+    DOM.setFileInputFiles 按本地路径注入（Chrome 与文件同机，无大小限制，
+    正常触发 change → 页面开始上传）。注入完立即还原 click/停掉观察器，
+    避免留下可见的 input 干扰后续页面操作。"""
+    page.evaluate(_UPLOAD_HOOK_JS)
+    page.evaluate(_CLICK_UPLOAD_JS)
+    info = None
+    for _ in range(20):
+        page.wait_for_timeout(300)
+        info = page.evaluate("""() => {
+            const el = window.__pwUploadInput;
+            if (!el) return null;
+            if (!el.isConnected && document.body) document.body.appendChild(el);
+            return {tag: el.tagName, connected: el.isConnected,
+                    multiple: !!el.multiple, files: el.files.length};
+        }""")
+        if info:
+            break
+    if not info:
+        page.evaluate(_UPLOAD_HOOK_CLEANUP_JS)
+        raise RuntimeError("上传钩子未捕获到 input[type=file]")
+    cdp = page.context.new_cdp_session(page)
+    try:
+        r = cdp.send("Runtime.evaluate",
+                     {"expression": "window.__pwUploadInput"})
+        oid = (r.get("result") or {}).get("objectId")
+        if not oid:
+            raise RuntimeError("CDP 拿不到上传 input 的 objectId")
+        cdp.send("DOM.setFileInputFiles",
+                 {"objectId": oid, "files": [str(p) for p in paths]})
+    finally:
+        try:
+            cdp.detach()
+        except Exception:
+            pass
+        page.evaluate(_UPLOAD_HOOK_CLEANUP_JS)
+    print(f"    [千川] 素材含大视频 → 已用原生 CDP 注入 {len(paths)} 个文件"
+          "（绕过 Playwright 远程 50MB 上限）")
+
+
 def _upload_videos(page, vids, fx_ok=False):
     """上传素材视频并等到「每行都有结论」。返回成功条数。"""
     page.get_by_text("上传视频", exact=True).first.click(timeout=T)
     page.wait_for_timeout(1500)
-    with page.expect_file_chooser(timeout=15000) as fc_info:
-        page.evaluate("""() => {
-            const spans = [...document.querySelectorAll('span')]
-                .filter(e => e.getBoundingClientRect().width > 0
-                    && e.textContent.trim() === '点击上传');
-            if (!spans.length) throw new Error('找不到「点击上传」链接');
-            spans[spans.length - 1].click();
-        }""")
-    fc_info.value.set_files(vids)
+    big = False
+    for p in vids:
+        try:
+            if os.path.getsize(p) > 45 * 1024 * 1024:
+                big = True
+                break
+        except OSError:
+            pass
+    if big:
+        _inject_files_via_hook(page, vids)
+    else:
+        with page.expect_file_chooser(timeout=15000) as fc_info:
+            page.evaluate(_CLICK_UPLOAD_JS)
+        fc_info.value.set_files(vids)
     print(f"    [千川] 已注入 {len(vids)} 个素材视频，等待上传…")
     # 等待每个素材「上传成功 或 失败(尺寸不符等)」，才有结论可点确定
     n_ok = _wait_upload_done(page, vids)
