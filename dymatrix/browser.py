@@ -1,16 +1,154 @@
 # -*- coding: utf-8 -*-
-"""浏览器会话：Playwright 持久化上下文接管真实 Chrome profile"""
+"""浏览器会话：独立启动真实 Chrome + Playwright 通过 CDP 接管
+
+2026-12-26 改：Chrome 由 subprocess 独立启动（带 --remote-debugging-port），
+Playwright 用 connect_over_cdp 接管，而不是 launch_persistent_context。
+目的：发布遇到手机验证码时，账号浏览器窗口可以「保留不关」给主人操作：
+  - 切换下一个账号时只断开旧会话的 Playwright 连接（Chrome 进程/窗口保留）；
+  - 任务进程退出也不会带走窗口（Chrome 是新会话的独立进程）；
+  - 主人验证完/关掉窗口后，下次跑该账号时按占用检测自动清理重启。
+找不到 Chrome 可执行文件时退回 Playwright 的 launch_persistent_context。
+"""
+import json
 import os
 import random
+import shutil
+import socket
 import subprocess
 import sys
 import time
+import urllib.request
 from contextlib import contextmanager
 
 from playwright.sync_api import sync_playwright
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 _NO_WIN = 0x08000000 if sys.platform == "win32" else 0
+
+KEPT_WINDOW_TTL = 2 * 3600      # 「保留验证窗口」标记有效期（秒），过期当失效
+
+
+def _data_root():
+    """与 app_settings.data_dir 对齐的数据目录（保留窗口标记/截图/日志都放这）"""
+    env = os.environ.get("DYM_DATA_DIR", "").strip()
+    if env:
+        return env
+    for p in ("/data/dymatrix",):
+        if os.path.isdir(p):
+            return p
+    return os.path.join(BASE, "data")
+
+
+def _kept_dir():
+    d = os.path.join(_data_root(), "kept_windows")
+    try:
+        os.makedirs(d, exist_ok=True)
+    except Exception:
+        pass
+    return d
+
+
+def mark_kept_window(seq, profile, pid):
+    """写「保留窗口」标记：WebUI 空闲看门狗看到今日的保留标记就不自动关 Chrome"""
+    d = _kept_dir()
+    p = os.path.join(d, f"seq_{seq or 0}.json")
+    tmp = p + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"seq": seq, "ts": time.time(), "profile": profile,
+                   "pid": int(pid or 0)}, f, ensure_ascii=False)
+    os.replace(tmp, p)
+    return p
+
+
+def clear_kept_windows(profile=None, seq=None):
+    """删掉匹配的保留窗口标记（重新拉起该号浏览器/手动关闭后调用）"""
+    d = _kept_dir()
+    try:
+        names = os.listdir(d)
+    except Exception:
+        return
+    for n in names:
+        if not n.endswith(".json"):
+            continue
+        p = os.path.join(d, n)
+        try:
+            info = json.load(open(p, encoding="utf-8"))
+        except Exception:
+            info = {}
+        if seq is not None and str(info.get("seq")) == str(seq):
+            pass
+        elif profile and info.get("profile") == profile:
+            pass
+        else:
+            continue
+        try:
+            os.remove(p)
+        except OSError:
+            pass
+
+
+def kept_windows(max_age=KEPT_WINDOW_TTL):
+    """当前仍有效的保留窗口标记列表（过期标记顺手删掉）"""
+    d = _kept_dir()
+    out = []
+    try:
+        names = os.listdir(d)
+    except Exception:
+        return out
+    now = time.time()
+    for n in names:
+        if not n.endswith(".json"):
+            continue
+        p = os.path.join(d, n)
+        try:
+            info = json.load(open(p, encoding="utf-8"))
+        except Exception:
+            continue
+        ts = float(info.get("ts") or 0)
+        if now - ts > max_age:
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+            continue
+        out.append(info)
+    return out
+
+
+def _find_chrome(b=None):
+    """定位本机 Chrome 可执行文件（找不到返回空串→退回 Playwright 启动）"""
+    b = b or {}
+    cands = [os.environ.get("DYM_CHROME"), b.get("executable_path"),
+             b.get("chrome_path")]
+    if sys.platform == "win32":
+        for env in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"):
+            base = os.environ.get(env)
+            if base:
+                cands.append(os.path.join(
+                    base, "Google", "Chrome", "Application", "chrome.exe"))
+        cands.append("C:/Program Files/Google/Chrome/Application/chrome.exe")
+    for n in ("google-chrome-stable", "google-chrome", "chrome",
+              "chromium", "chromium-browser", "msedge", "microsoft-edge"):
+        try:
+            cands.append(shutil.which(n))
+        except Exception:
+            pass
+    for c in cands:
+        try:
+            if c and os.path.isfile(c):
+                return c
+        except Exception:
+            continue
+    return ""
+
+
+def _free_port():
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+    finally:
+        s.close()
 
 
 def _profile_chrome_pids(profile_dir):
@@ -32,8 +170,7 @@ def _profile_chrome_pids(profile_dir):
             return {int(x) for x in out.stdout.split() if x.strip().isdigit()}
         except Exception:
             return set()
-    # Linux/Docker: pgrep 按完整命令行匹配（Chrome 由 Playwright 拉起,
-    # 命令行里带 --user-data-dir=<profile>）。
+    # Linux/Docker: pgrep 按完整命令行匹配（Chrome 命令行里带 --user-data-dir=<profile>）。
     # 注意：模式不能以 -- 开头，否则 pgrep 会当成自己的选项报错
     # (unrecognized option → 永远匹配不到 → 占用检测形同虚设)，
     # 所以用「user-data-dir=...」而不是「--user-data-dir=...」。
@@ -79,30 +216,120 @@ class BrowserPool:
         self.cfg = cfg["browser"]
         self._pw = sync_playwright().start()
         self._ctx = None
+        self._browser = None      # CDP 模式：connect_over_cdp 得到的 Browser
+        self._proc = None         # CDP 模式：独立启动的 Chrome 进程
+        self._port = 0
+        self._mode = ""           # "cdp"（独立启动） / "pw"（Playwright 内置启动）
         self._prof = ""
         self._pids_before = set()
+        self._keep_current = False
+        self._keep_account = None
 
     def stop(self):
+        # 注意：只关「当前会话」的浏览器；已保留（detach）的验证窗口不受影响
         self._close_ctx()
-        self._pw.stop()
+        try:
+            self._pw.stop()
+        except Exception:
+            pass
 
-    def _close_ctx(self):
-        if self._ctx is not None:
+    def keep_current(self, account=None):
+        """标记本次会话结束时保留浏览器窗口不关（发布弹验证码时给主人留时间操作）。
+        仅 CDP 模式（独立启动的 Chrome）生效，返回是否可保留。"""
+        ok = (self._mode == "cdp")
+        if ok:
+            self._keep_current = True
+            self._keep_account = account
+        else:
+            print("    [保留窗口] 当前启动模式不支持保留窗口（将按原逻辑关闭）")
+        return ok
+
+    def _detach_for_owner(self, account):
+        """保留窗口：断开 Playwright 连接但 Chrome 进程/页面原样留着，并写标记"""
+        prof = self._prof
+        proc = self._proc
+        pid = proc.pid if proc is not None else 0
+        if self._mode != "cdp":
+            print("    [保留窗口] 非独立启动模式，无法保留窗口，按原逻辑关闭浏览器")
+            self._close_ctx()
+            return
+        self._close_ctx(detach=True)
+        seq = (account or {}).get("seq")
+        try:
+            mark_kept_window(seq, prof, pid)
+        except Exception as e:
+            print(f"    [保留窗口] 写保留标记失败: {str(e)[:100]}")
+        print(f"    [保留窗口] 账号{seq} 浏览器窗口已保留不关（PID {pid}），"
+              f"可在远程桌面操作验证")
+
+    def _close_ctx(self, detach=False):
+        prof = self._prof
+        ctx = self._ctx
+        br = self._browser
+        proc = self._proc
+        mode = self._mode
+        self._ctx = None
+        self._browser = None
+        self._proc = None
+        self._mode = ""
+        self._port = 0
+        if detach:
+            # 只断开 Playwright 连接；不关 Chrome，不清进程
+            if br is not None:
+                try:
+                    br.close()
+                except Exception:
+                    pass
+            self._prof = ""
+            self._pids_before = set()
+            return
+        # ---- 正常关闭 ----
+        if mode == "pw" and ctx is not None:
             try:
-                self._ctx.close()
+                ctx.close()
             except Exception:
                 pass
-            self._ctx = None
+        if br is not None:
+            try:
+                cdp = br.new_browser_cdp_session()
+                cdp.send("Browser.close")
+            except Exception:
+                pass
+        if proc is not None:
+            try:
+                proc.wait(timeout=5)
+            except Exception:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+                try:
+                    proc.wait(timeout=3)
+                except Exception:
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+        if br is not None:
+            try:
+                br.close()
+            except Exception:
+                pass
         # Playwright 的 close() 有时关不掉 Chrome 子进程（尤其窗口被挪到屏幕外时），
         # 残留进程会锁住登录环境，导致下一轮页面反复加载失败。这里补一刀：
         # 只杀「本次启动之后新出现的」进程，不动用户原本开着的窗口。
-        if self._prof:
-            time.sleep(1.5)
-            left = _profile_chrome_pids(self._prof) - self._pids_before
+        if prof:
+            time.sleep(0.6 if mode == "cdp" else 1.5)
+            left = _profile_chrome_pids(prof) - self._pids_before
             if left:
                 _kill_pids(left)
                 print(f"    [浏览器] 清理了 {len(left)} 个残留 Chrome 进程")
-                time.sleep(1.0)
+                time.sleep(0.8)
+            try:
+                _clean_singleton(prof)
+            except Exception:
+                pass
+        self._prof = ""
 
     def _launch(self, account):
         """启动持久化上下文并返回可用 page（占用检测 + 报错翻译）"""
@@ -174,19 +401,166 @@ class BrowserPool:
                 except Exception as e3:
                     raise self._explain_launch(e3, account)
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
+        self._tune_page(page)
         # Chrome 遇到「profile 已被占用」时不一定在 launch 阶段报错，
         # 可能进程秒退、到第一次操作才炸——用 about:blank 立刻探测
         try:
             page.goto("about:blank", timeout=15000)
         except Exception as e:
             try:
-                ctx.close()
+                self._close_ctx()
             except Exception:
                 pass
             raise self._explain_launch(e, account)
+        # 成功接管了这个号的 profile：旧的「保留窗口」标记作废（旧窗口已被清理重启）
+        try:
+            clear_kept_windows(profile=prof)
+        except Exception:
+            pass
         return ctx, page
 
+    def _tune_page(self, page):
+        """统一视口 1440x900（CDP 接管时 Playwright 不会自动加视口仿真）"""
+        try:
+            page.set_viewport_size({
+                "width": int(self.cfg.get("viewport_width", 1440) or 1440),
+                "height": int(self.cfg.get("viewport_height", 900) or 900)})
+        except Exception:
+            pass
+
+    def _install_guide_killer(self, ctx):
+        """常驻「新手引导自杀器」：换电脑/新 profile 后千川与创作者中心
+        会弹首次引导遮罩，透明膜会把所有 click 吞掉（表现为页面卡死）。
+        注入到上下文，每次导航自动生效，业务代码不用逐处调用。"""
+        try:
+            from steps import guide_killer
+            guide_killer.install(ctx)
+        except Exception as e:
+            print(f"    [引导] 安装失败（不影响主流程）: {str(e)[:80]}")
+
     def _launch_ctx(self, account, args):
+        b = self.cfg
+        prof = account["user_data_dir"]
+        chrome = _find_chrome(b)
+        if chrome:
+            return self._launch_ctx_cdp(account, prof, chrome, args)
+        return self._launch_ctx_pw(account, args)
+
+    def _launch_ctx_cdp(self, account, prof, chrome, args):
+        """独立启动 Chrome（新会话进程 + 远程调试端口），Playwright 连 CDP 接管。
+        这样断开 Playwright 连接不会关掉窗口，任务进程退出窗口也能留着。"""
+        b = self.cfg
+        seq = account.get("seq") or 0
+        port = _free_port()
+        vw = int(b.get("viewport_width", 1440) or 1440)
+        vh = int(b.get("viewport_height", 900) or 900)
+        loc = b.get("locale", "zh-CN") or "zh-CN"
+        cmd = [chrome,
+               f"--user-data-dir={prof}",
+               f"--remote-debugging-port={port}",
+               "--remote-allow-origins=*",
+               "--no-sandbox", "--disable-dev-shm-usage",
+               f"--window-size={vw},{vh}",
+               f"--lang={loc}",
+               # 补齐 Playwright 默认启动参数里有用的部分，保持行为一致
+               "--disable-field-trial-config",
+               "--disable-background-networking",
+               "--disable-back-forward-cache",
+               "--disable-breakpad",
+               "--disable-client-side-phishing-detection",
+               "--disable-component-extensions-with-background-pages",
+               "--disable-default-apps", "--disable-extensions",
+               "--disable-sync", "--metrics-recording-only",
+               "--use-mock-keychain", "--disable-hang-monitor",
+               "--disable-prompt-on-repost", "--force-color-profile=srgb",
+               "--disable-search-engine-choice-screen",
+               "--disable-edgeupdater", "--disable-updater-scheduler"]
+        cmd += list(args or [])
+        if b.get("headless"):
+            cmd.insert(1, "--headless=new")
+        cmd.append("about:blank")
+        env = dict(os.environ)
+        if sys.platform != "win32":
+            env.setdefault("DISPLAY", ":99")
+        logp = os.path.join(_data_root(), "logs", f"chrome_{seq}.log")
+        try:
+            os.makedirs(os.path.dirname(logp), exist_ok=True)
+        except Exception:
+            pass
+        logf = open(logp, "wb")
+        proc = None
+        br = None
+        try:
+            proc = subprocess.Popen(
+                cmd, stdout=subprocess.DEVNULL, stderr=logf, env=env,
+                start_new_session=(sys.platform != "win32"))
+            cdp_url = f"http://127.0.0.1:{port}"
+            ready = False
+            t0 = time.time()
+            while time.time() - t0 < 45:
+                if proc.poll() is not None:
+                    break
+                try:
+                    with urllib.request.urlopen(cdp_url + "/json/version",
+                                                timeout=1) as r:
+                        if r.status == 200:
+                            ready = True
+                            break
+                except Exception:
+                    time.sleep(0.4)
+            if not ready:
+                tail = ""
+                try:
+                    logf.flush()
+                    tail = open(logp, "rb").read()[-500:].decode(
+                        "utf-8", "replace")
+                except Exception:
+                    pass
+                raise RuntimeError(f"Chrome 独立启动失败(port {port}): "
+                                   f"{tail[-260:]}")
+            br = self._pw.chromium.connect_over_cdp(cdp_url)
+            if not br.contexts:
+                raise RuntimeError("Chrome 已连上但没有默认上下文")
+            ctx = br.contexts[0]
+            self._mode = "cdp"
+            self._browser = br
+            self._proc = proc
+            self._port = port
+            page = ctx.pages[0] if ctx.pages else ctx.new_page()
+            self._tune_page(page)
+            self._install_guide_killer(ctx)
+            return ctx
+        except Exception:
+            try:
+                if br is not None:
+                    br.close()
+            except Exception:
+                pass
+            if proc is not None and proc.poll() is None:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+                try:
+                    proc.wait(timeout=4)
+                except Exception:
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+            self._browser = None
+            self._proc = None
+            self._mode = ""
+            self._port = 0
+            raise
+        finally:
+            try:
+                logf.close()
+            except Exception:
+                pass
+
+    def _launch_ctx_pw(self, account, args):
+        """退回 Playwright 自带的 launch_persistent_context（找不到独立 Chrome 时）"""
         b = self.cfg
         ctx = self._pw.chromium.launch_persistent_context(
             user_data_dir=account["user_data_dir"],
@@ -197,14 +571,10 @@ class BrowserPool:
                       "height": b.get("viewport_height", 900)},
             locale=b.get("locale", "zh-CN"),
         )
-        # 常驻「新手引导自杀器」：换电脑/新 profile 后千川与创作者中心
-        # 会弹首次引导遮罩，透明膜会把所有 click 吞掉（表现为页面卡死）。
-        # 注入到上下文，每次导航自动生效，业务代码不用逐处调用。
-        try:
-            from steps import guide_killer
-            guide_killer.install(ctx)
-        except Exception as e:
-            print(f"    [引导] 安装失败（不影响主流程）: {str(e)[:80]}")
+        self._mode = "pw"
+        self._browser = None
+        self._proc = None
+        self._install_guide_killer(ctx)
         return ctx
 
     def restart(self, account):
@@ -224,6 +594,7 @@ class BrowserPool:
                 self._ctx, page = self._launch(account)
                 return page
             page = self._ctx.new_page()
+            self._tune_page(page)
             try:
                 page.goto("about:blank", timeout=15000)
             except Exception:
@@ -247,7 +618,9 @@ class BrowserPool:
             if self._ctx is None:
                 self._ctx, page = self._launch(account)
                 return page
-            return self._ctx.new_page()
+            p = self._ctx.new_page()
+            self._tune_page(p)
+            return p
         except Exception:
             return None
 
@@ -261,13 +634,21 @@ class BrowserPool:
 
     @contextmanager
     def session(self, account):
-        """按账号打开独立浏览器会话（串行使用，同一时间只开一个）"""
+        """按账号打开独立浏览器会话（串行使用，同一时间只开一个）
+        若会话内调用过 keep_current()，结束时保留窗口（detach）不关闭。"""
         ctx, page = self._launch(account)
         self._ctx = ctx
+        self._keep_current = False
         try:
             yield page
         finally:
-            self._close_ctx()
+            if self._keep_current:
+                self._keep_current = False
+                acct = self._keep_account or account
+                self._keep_account = None
+                self._detach_for_owner(acct)
+            else:
+                self._close_ctx()
 
     @staticmethod
     def _explain_launch(e, account):

@@ -55,7 +55,7 @@ def title_gen_short(src):
 
 health_low_hit = False    # 本轮该号健康分不足/购物车配额已用完（run.py 检查）
 verify_hit = False        # 本轮该号发布触发手机验证码（已企微通知；run.py 检查）
-_VERIFY_ALERT_KEYS = set()   # 验证码企微去重：同号同类型一天只推一次
+_VERIFY_ALERT_KEYS = set()   # 验证码企微去重：本轮运行内同号同类型只推一次
 
 
 def reset_health_low():
@@ -378,10 +378,12 @@ class PublishVerifyError(RuntimeError):
 
 
 def _notify_verify_required(account, kind="作品", detail="", note=""):
-    """企业微信立即通知「xxx号发布需要手机验证码」；同号同类型一天只推一次。"""
+    """企业微信立即通知「xxx号发布需要手机验证码」（每次验证事件推一次，不按天去重）。
+    2026-12-26 起：该号浏览器窗口会保留不关（run.py 调 pool.keep_current），
+    主人可打开远程桌面在弹窗里完成验证；其他账号自动继续发布。"""
     seq = (account or {}).get("seq")
     name = (account or {}).get("name") or f"{seq}号"
-    key = (time.strftime("%Y-%m-%d"), seq, kind)
+    key = (seq, kind)
     if key in _VERIFY_ALERT_KEYS:
         return False
     _VERIFY_ALERT_KEYS.add(key)
@@ -390,8 +392,9 @@ def _notify_verify_required(account, kind="作品", detail="", note=""):
         lines.append(f"抖音弹窗提示：{detail[:160]}")
     if note:
         lines.append(str(note)[:120])
-    lines.append("→ 请尽快手动到电脑浏览器完成验证码验证；本轮已停止该号后续发布，"
-                 "已发布作品的千川计划照常创建")
+    lines.append("→ 该号本轮已跳过后续发布，其他账号自动继续；"
+                 "该号浏览器窗口保留不关，请尽快打开远程桌面完成验证：")
+    lines.append("远程桌面：http://192.168.31.200:16080/vnc.html")
     try:
         webui_dir = os.path.join(os.path.dirname(os.path.dirname(
             os.path.dirname(os.path.abspath(__file__)))), "webui")

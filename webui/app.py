@@ -2423,6 +2423,62 @@ def _close_all_chrome():
     return len(pids)
 
 
+def _kept_marker_dirs():
+    """「保留验证窗口」标记目录（与 dymatrix/browser.py 的 _kept_dir 保持一致）"""
+    dirs = []
+    env = os.environ.get("DYM_DATA_DIR", "").strip()
+    if env:
+        dirs.append(os.path.join(env, "kept_windows"))
+    dirs.append(os.path.join(DATA, "dymatrix", "kept_windows"))
+    out = []
+    for d in dirs:
+        if os.path.realpath(d) not in {os.path.realpath(x) for x in out}:
+            out.append(d)
+    return out
+
+
+def _kept_windows(max_age=2 * 3600):
+    """仍有效的「保留验证窗口」标记（发布弹手机验证码时浏览器窗口保留不关，
+    等主人到远程桌面操作；见 dymatrix/browser.py mark_kept_window）。
+    过期标记顺手清理。返回 [{seq, ts, profile, pid}, ...]"""
+    out, now = [], time.time()
+    for d in _kept_marker_dirs():
+        try:
+            names = os.listdir(d)
+        except Exception:
+            continue
+        for n in names:
+            if not n.endswith(".json"):
+                continue
+            p = os.path.join(d, n)
+            try:
+                info = json.load(open(p, encoding="utf-8"))
+                ts = float(info.get("ts") or 0)
+            except Exception:
+                continue
+            if now - ts > max_age:
+                try:
+                    os.remove(p)
+                except Exception:
+                    pass
+                continue
+            out.append(info)
+    return out
+
+
+def _clear_kept_windows():
+    for d in _kept_marker_dirs():
+        try:
+            for n in os.listdir(d):
+                if n.endswith(".json"):
+                    try:
+                        os.remove(os.path.join(d, n))
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+
+
 def _idle_watchdog():
     """常驻守护线程：每 30 秒检查一次空闲条件。"""
     while True:
@@ -2442,6 +2498,8 @@ def _idle_watchdog():
             if _any_task_running():            # 有任务在跑（采集/发布/AI/登录等）
                 continue
             if _novnc_active():                # 有人连着远程桌面，可能正在扫码/手动操作
+                continue
+            if _kept_windows():                # 有保留中的验证码窗口，等主人操作，别自动关
                 continue
             n = _close_all_chrome()
             if n:
@@ -2488,5 +2546,6 @@ def idle_status():
 def idle_close_now():
     """手动：立即关闭所有浏览器（登录态保留）。"""
     n = _close_all_chrome()
+    _clear_kept_windows()
     return {"ok": True, "closed": n,
             "msg": f"已关闭 {n} 个浏览器进程，登录态已保留"}

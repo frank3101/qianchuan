@@ -786,11 +786,23 @@ def run_step(step_name, seqs, cfg, pid=None, day=None):
                                       "已发布作品的千川计划照常创建")
                                 break
                             if getattr(step1, "verify_hit", False):
-                                # 发布弹出手机验证码（已立即企微通知）：停止该号
-                                # 继续发布/补发；已发成功的作品照常进阶段2
+                                # 发布弹出手机验证码（已立即企微通知）：该号本轮
+                                # 跳过发布/补发；浏览器窗口保留不关，等主人到远程
+                                # 桌面在弹窗里完成验证；其他账号照常继续
                                 print("    [发布验证] 本号发布时弹出手机验证码"
-                                      "（已通知企业微信）→ 停止该号继续发布/补发；"
-                                      "已发布作品的千川计划照常创建")
+                                      "（已通知企业微信）→ 该号本轮跳过发布/补发；"
+                                      "浏览器窗口保留不关，等待人工验证")
+                                try:
+                                    pool.keep_current(acc)
+                                except Exception as e:
+                                    print(f"    [保留窗口] 标记失败: {e}")
+                                try:
+                                    ledger.update(
+                                        seq, status="待验证",
+                                        current_step="step1需要验证",
+                                        error="发布弹出手机验证码，浏览器窗口已保留等待人工验证")
+                                except Exception:
+                                    pass
                                 break
                             if any(r.get("dry_run") for r in (r1 or [])):
                                 break        # 演练模式不补发
@@ -811,6 +823,15 @@ def run_step(step_name, seqs, cfg, pid=None, day=None):
                         pids = {r["pid"] for r in published}
                         if not published:
                             print("    没有发布成功的商品，后续环节跳过")
+                            continue
+                        if getattr(step1, "verify_hit", False):
+                            # 该号本轮发布弹手机验证码：浏览器窗口已保留等主人操作
+                            # （不关不重启），本轮该号剩余流程全部跳过（含千川建
+                            # 计划——重启该号浏览器会把验证码窗口关掉）；已发布的
+                            # 作品留在台账待补建，验证后可「补建千川」
+                            print(f"    [发布验证] 该号已有 {len(published)} 条发布成功，"
+                                  "但本轮跳过该号千川建计划/设私密（保留验证窗口）；"
+                                  "验证完成后请用「补建千川」补建")
                             continue
                         qc_products = [dict(p, _image_post=is_image)
                                        for p in attempted
@@ -1341,8 +1362,13 @@ def _night_publish_card(acc, ledger, cfg, pool):
     print(f"    选主题: {topic['id']} 《{topic.get('title')}》"
           f"（{topic.get('domain')}）→ 4 张知识卡，标题=主题标题，不挂车直接发布")
     with pool.session(acc) as page:
-        r = step1c.publish_card(page, acc, ledger, run_cfg, topic,
-                                root_dir=root_dir, date_str=date_str, dry=False)
+        try:
+            r = step1c.publish_card(page, acc, ledger, run_cfg, topic,
+                                    root_dir=root_dir, date_str=date_str, dry=False)
+        except Exception:
+            if getattr(step1, "verify_hit", False):
+                pool.keep_current(acc)   # 弹验证码：保留窗口给主人操作
+            raise
     print(f"    [完成] 账号{seq}: 知识卡 topic={r.get('topic')} vid={r.get('vid')} "
           f"版式={r.get('variant')}")
     return r
@@ -1374,8 +1400,13 @@ def _night_publish_real(acc, ledger, cfg, pool):
           f"素材={[c['name'] for c in (gen.get('plan') or [])]} "
           f"-> {os.path.basename(gen['out_dir'])}")
     with pool.session(acc) as page:
-        r = step1r.publish_real(page, acc, ledger, run_cfg, topic, gen,
-                                root_dir=root_dir, date_str=date_str, dry=False)
+        try:
+            r = step1r.publish_real(page, acc, ledger, run_cfg, topic, gen,
+                                    root_dir=root_dir, date_str=date_str, dry=False)
+        except Exception:
+            if getattr(step1, "verify_hit", False):
+                pool.keep_current(acc)   # 弹验证码：保留窗口给主人操作
+            raise
     print(f"    [完成] 账号{seq}: 实拍 topic={r.get('topic')} vid={r.get('vid')} "
           f"版式={r.get('variant')}")
     return r
@@ -1438,6 +1469,7 @@ def run_night_health(seqs, cfg):
                         print(f"    [错峰] 随机等待 {wait} 秒后发布…")
                         time.sleep(wait)
                 first = False
+                step1.reset_health_low()   # 重置验证码/健康分信号（防跨账号污染）
                 if hmode == accounts_mgr.HEALTH_MODE_REAL:
                     _night_publish_real(acc, ledger, cfg, pool)
                 else:
@@ -1461,6 +1493,16 @@ def main():
     try:
         sys.stdout.reconfigure(line_buffering=True)
         sys.stderr.reconfigure(line_buffering=True)
+    except Exception:
+        pass
+    # 被「停止任务」用 SIGTERM 杀时转成 SystemExit，让 finally 里的
+    # pool.stop() 把当前账号的浏览器正常关掉（已保留的验证窗口不受影响）
+    try:
+        import signal
+
+        def _on_term(_sig, _frm):
+            raise SystemExit(143)
+        signal.signal(signal.SIGTERM, _on_term)
     except Exception:
         pass
     ap = argparse.ArgumentParser()
