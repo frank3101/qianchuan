@@ -291,6 +291,7 @@ HELP = ("【免投流工坊 · 企业微信指令】\n"
         "处理选品车 —— 表+池里都有的移出车；没入库/没素材的下载并录表\n"
         "发布 —— 列出账号，回复「发布 1,3」或「发布 all」执行一键发布\n"
         "爆款 <商品ID> —— 多个ID英文逗号分隔，全员多号分发\n"
+        "健康分 [序号|all] —— 补健康分作品（仅限开启「夜间补发」的账号，可全选）\n"
         "统计 —— 今日各账号发布情况\n"
         "也可直接点应用底部菜单（源素材获取 / 千川添素材 / 健康分）\n"
         "Y/确认 执行待确认操作；N/取消 放弃\n"
@@ -339,6 +340,96 @@ def _peek_pending(user):
     with _pending_lock:
         p = _pending.get(user)
         return p if (p and p.get("expire", 0) >= time.time()) else None
+
+
+def _night_health_eligible():
+    """健康分菜单可选账号：仅「夜间补发」已开启且未封禁的账号。"""
+    _app = _app_mod()
+    m = _app._dm_acc_mgr()
+    rows = m.load_accounts() or []
+    out = []
+    for a in rows:
+        try:
+            if not m.night_post_enabled(a) or m.banned(a):
+                continue
+        except Exception:
+            continue
+        out.append(a)
+    return out, m
+
+
+def _night_health_menu_text(rows, m):
+    lines = ["【健康分 · 补发无购物车作品】",
+             "请选择要补发的账号（仅列出已开启「夜间补发」且未封禁的账号）："]
+    for a in rows:
+        seq = a.get("seq")
+        name = a.get("name") or f"{seq}号"
+        try:
+            mode = m.HEALTH_MODE_LABELS.get(m.health_mode(a), m.health_mode(a))
+        except Exception:
+            mode = "知识卡"
+        tail = f"（{mode}）"
+        try:
+            if m.night_blocked_today(a):
+                tail += " ⚠今晚投稿受限"
+        except Exception:
+            pass
+        lines.append(f"{seq}. {name} {tail}")
+    lines.append("回复序号选择单个/多个，如 1 或 1,3")
+    lines.append("回复 all 全选（" + ",".join(str(a.get("seq")) for a in rows) + "）")
+    lines.append("回复 N 取消")
+    return "\n".join(lines)
+
+
+def _night_health_pick(user, text):
+    """处理健康分选号回复：序号列表 / all 全选；校验仅限夜间补发账号。"""
+    rows, m = _night_health_eligible()
+    if not rows:
+        _pop_pending(user)
+        return "【健康分】没有可补发的账号：需要先在控制台「账号管理」开启「夜间补发」（且未封禁）。"
+    by_seq = {}
+    for a in rows:
+        try:
+            by_seq[int(a.get("seq"))] = a
+        except (TypeError, ValueError):
+            continue
+    raw = (text or "").strip().lower()
+    raw = raw.replace("，", ",").replace("、", ",").replace(" ", ",")
+    if raw in ("all", "全部", "全选"):
+        sel = [int(a.get("seq")) for a in rows if str(a.get("seq")).isdigit()]
+    else:
+        parts = [x for x in re.split(r"[,\s]+", raw) if x]
+        if not parts or not all(p.isdigit() for p in parts):
+            return ("格式不对：请回复序号（如 1 或 1,3），或回复 all 全选，N 取消。\n"
+                    + _night_health_menu_text(rows, m))
+        sel = []
+        for p in parts:
+            s = int(p)
+            if s not in by_seq:
+                allowed = ",".join(str(x) for x in by_seq)
+                return (f"账号 {p} 不在可选范围（仅限已开启「夜间补发」且未封禁：{allowed}）。\n"
+                        "请重新回复序号，或 N 取消。")
+            if s not in sel:
+                sel.append(s)
+    if not sel:
+        return "没有选中任何账号，请重新回复序号，或 N 取消。"
+    _pop_pending(user)
+    acc_txt = ",".join(str(s) for s in sel)
+    _set_pending(user, "night_health", acc_txt)
+    names = "、".join(f"{s}.{by_seq[s].get('name') or ''}" for s in sel)
+    blocked = []
+    for s in sel:
+        try:
+            if m.night_blocked_today(by_seq[s]):
+                blocked.append(str(s))
+        except Exception:
+            pass
+    extra = (f"\n⚠ 其中账号 {','.join(blocked)} 今晚已标记投稿受限，执行时会自动跳过。"
+             if blocked else "")
+    return (f"即将执行【健康分 · 补发作品】，账号：{names}\n"
+            "· 各按该号「补健康分」方式（知识卡/实拍）发布 1 条无购物车作品\n"
+            "· 当天已成功发过的账号自动跳过" + extra +
+            "\n回复 Y 确认，N 取消。")
 
 
 def _fmt_today():
@@ -401,13 +492,12 @@ def _on_click(user, key):
         except Exception as e:
             return f"今日统计获取失败: {str(e)[:150]}"
     if key == "night_health":                # 主菜单3：健康分
-        _set_pending(user, "night_health", None)
-        return ("【健康分】即将立即执行一次账号夜间补发：\n"
-                "· 对账号管理中开启「夜间补发」且未封禁的账号\n"
-                "· 各从素材库随机选 1 个商品，用该账号模板现场拼接成片\n"
-                "· 标题=当天日期，不带话题，不挂购物车，保留「内容由AI生成」声明\n"
-                "· 同一账号当天已成功发过的会自动跳过\n"
-                "回复 Y 确认发布，N 取消。")
+        rows, m = _night_health_eligible()
+        if not rows:
+            return ("【健康分】没有可补发的账号：\n"
+                    "需要先在控制台「账号管理」开启对应账号的「夜间补发」（且未封禁）。")
+        _set_pending(user, "night_health_await", None)
+        return _night_health_menu_text(rows, m)
     return "未知菜单：" + key
 
 
@@ -436,10 +526,13 @@ def _dispatch(user, content):
                 r = _app.xuanpin_run(_app.XuanpinReq(mode="cart-process"))
                 return "✅ 处理选品车已启动：先同步/清理，再下载剩余商品素材。完成后我会通知你。"
             if act == "night_health":
+                acc_arg = str(d or "all")
                 _app.dymatrix_run(_app.DymatrixReq(
-                    cmd="night-health", account="all"))
-                return ("✅ 夜间补发已启动：立即对开启「夜间补发」且未封禁的账号各发布 1 条。\n"
-                        "每个账号发布成功/失败都会通知到这里；当天已成功发过的账号自动跳过。")
+                    cmd="night-health", account=acc_arg))
+                scope = ("全部已开启「夜间补发」的账号" if acc_arg == "all"
+                         else f"账号 {acc_arg}")
+                return (f"✅ 夜间补发已启动：{scope} 各发布 1 条无购物车作品。\n"
+                        "每个账号成功/失败都会通知到这里；当天已成功发过或今晚受限的账号自动跳过。")
         except Exception as e:
             return f"启动失败: {str(e)[:200]}"
         return "未知操作"
@@ -466,6 +559,16 @@ def _dispatch(user, content):
             return (f"即将执行【爆款多号分发】，商品: {pids}\n"
                     f"所有账号每个号各发一遍，受每日上限限制。\n回复 Y 确认，N 取消。")
         return "已退出商品ID输入。\n\n" + HELP
+    if p and p.get("action") == "night_health_await":
+        return _night_health_pick(user, text)
+
+    # 1.6) 健康分指令（等价于点击底部「健康分」菜单）
+    if text in ("健康分", "补健康分"):
+        return _on_click(user, "night_health")
+    m = re.match(r"^(?:健康分|补健康分)\s+(.+)$", text)
+    if m:
+        _set_pending(user, "night_health_await", None)
+        return _night_health_pick(user, m.group(1))
 
     # 2) 状态
     if text in ("状态", "登录状态", "账号状态"):

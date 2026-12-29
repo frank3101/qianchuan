@@ -1339,10 +1339,12 @@ def run_step(step_name, seqs, cfg, pid=None, day=None, post_type=None,
         pool.stop()
 
 
-def _notify_night_result(account, ok):
+def _notify_night_result(account, ok, reason=""):
     """企业微信通知单个账号的夜间补发结果；推送失败不影响发布流程。"""
     name = (account or {}).get("name") or f"{(account or {}).get('seq')}号"
     msg = f"【{name}】补健康分作品{'已发布' if ok else '失败'}"
+    if not ok and reason:
+        msg += f"\n原因：{str(reason)[:220]}"
     try:
         webui_dir = os.path.join(os.path.dirname(os.path.dirname(
             os.path.abspath(__file__))), "webui")
@@ -1471,10 +1473,13 @@ def run_night_health(seqs, cfg):
             print(f"[skip] 账号{a.get('seq')} 未开启「夜间补发」，跳过")
         elif accounts_mgr.banned(a):
             print(f"[skip] 账号{a.get('seq')} 已标记封禁，跳过夜间发布")
+        elif accounts_mgr.night_blocked_today(a):
+            print(f"[skip] 账号{a.get('seq')} 今晚已标记投稿受限"
+                  f"（{accounts_mgr.night_block_msg(a)[:100]}），跳过当晚重试")
         else:
             health.append(a)
     if not health:
-        print("[夜间发布] 没有已开启「夜间补发」的账号")
+        print("[夜间发布] 没有可补发的账号（需开启「夜间补发」、未封禁、且今晚未被标记投稿受限）")
         return
     ledger = Ledger(cfg)
     ledger.sync_accounts(accs)
@@ -1514,7 +1519,7 @@ def run_night_health(seqs, cfg):
                 except Exception:
                     pass
                 print(f"    [失败] 账号{seq}: {str(e)[:240]}")
-                _notify_night_result(acc, False)
+                _notify_night_result(acc, False, reason=str(e))
     finally:
         pool.stop()
     print(f"[夜间发布] 完成 {ok_n}/{len(health)} 个夜间补发账号")

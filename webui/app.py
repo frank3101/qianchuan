@@ -1653,6 +1653,8 @@ def dm_accounts_list():
                     "realname": a.get("realname", ""),
                     "health_low": bool(a.get("health_low")),
                     "night_post": bool(m.night_post_enabled(a)),
+                    "night_blocked_today": bool(m.night_blocked_today(a)),
+                    "night_block_msg": m.night_block_msg(a),
                     "auto_hide": bool(m.auto_hide(a)),
                     "post_type": m.post_type(a),
                     "post_type_label": m.post_type_label(a),
@@ -1765,11 +1767,19 @@ def dm_account_setflag(seq: int, key: str = "", value: int = 0):
     - banned 封禁：一键发布/补建/演练一律跳过该号，不发布任何作品
     - night_post 夜间补发：每晚 22:00（或企微菜单确认后）补发 1 条无购物车作品
     - auto_hide 发布后设私密：该号抖音作品发布后自动设私密
+    - night_block 当晚投稿受限标记：value=0 清除（今晚可重新补发）
     （逐条发布 one_by_one 功能已删除）
     """
-    if key not in ("health_low", "banned", "night_post", "auto_hide"):
+    if key not in ("health_low", "banned", "night_post", "auto_hide",
+                   "night_block"):
         raise HTTPException(400, f"未知开关: {key}")
     m, acc = _get_acc(seq)
+    if key == "night_block":
+        if bool(value):
+            m.mark_night_block(seq, (acc.get("night_block_msg") or "手动标记"))
+        else:
+            m.clear_night_block(seq)
+        return {"ok": True, "seq": seq, "key": key, "value": bool(value)}
     acc[key] = bool(value)
     rows = m.load_accounts()
     for i, a in enumerate(rows):

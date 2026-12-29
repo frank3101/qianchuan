@@ -8,6 +8,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 
 import app_settings
 
@@ -96,6 +97,8 @@ def save_accounts(rows):
 FLAG_HEALTH_LOW = "health_low"      # 健康分不足：购物车每天 1 次、每周 3 次
 FLAG_BANNED = "banned"              # 封禁：发布/补建/演练一律跳过该号（不发布任何作品）
 FLAG_NIGHT_POST = "night_post"      # 夜间补发：每晚 22:00（或企微确认后）补发 1 条，账号级独立开关
+FLAG_NIGHT_BLOCK_DATE = "night_block_date"  # 当晚投稿受限标记（YYYY-MM-DD）：当天不再重试补发
+FLAG_NIGHT_BLOCK_MSG = "night_block_msg"    # 受限原因（抖音 create_v2 返回的 status_msg）
 FLAG_AUTO_HIDE = "auto_hide"        # 发布后设私密：该号抖音作品发布后自动设私密，账号级开关
 FLAG_POST_TYPE = "post_type"        # 发布类型：video=模板视频(视频发布) / image=AI商品图(图文发布)
 FLAG_HEALTH_MODE = "health_mode"    # 补健康分（夜间无购物车）：card=知识卡(默认) / real=自拍素材池；旧值 image/video 自动归回 card
@@ -166,6 +169,58 @@ def night_post_enabled(acc):
     """该账号是否开启「夜间补发」（每晚 22:00 自动补发 1 条无购物车作品）。
     2026-12-20 起改为账号管理里的独立开关，不再只限健康分不足账号。"""
     return bool((acc or {}).get(FLAG_NIGHT_POST))
+
+
+def night_blocked_today(acc, day=None):
+    """该账号今晚是否已被标记为「投稿受限」（健康分不足等），当天跳过重试。"""
+    day = day or time.strftime("%Y-%m-%d")
+    return str((acc or {}).get(FLAG_NIGHT_BLOCK_DATE) or "") == day
+
+
+def night_block_msg(acc):
+    """今晚投稿受限的原因（没有则空串）。"""
+    if not night_blocked_today(acc):
+        return ""
+    return str((acc or {}).get(FLAG_NIGHT_BLOCK_MSG) or "")
+
+
+def mark_night_block(seq, msg="", day=None):
+    """把账号标记为「当晚投稿受限」并落盘；当晚夜间补发自动跳过该号。"""
+    day = day or time.strftime("%Y-%m-%d")
+    rows = load_accounts()
+    hit = False
+    for a in rows:
+        try:
+            if int(a.get("seq", 0)) != int(seq):
+                continue
+        except (TypeError, ValueError):
+            continue
+        a[FLAG_NIGHT_BLOCK_DATE] = day
+        a[FLAG_NIGHT_BLOCK_MSG] = str(msg or "")[:300]
+        hit = True
+        break
+    if hit:
+        save_accounts(rows)
+    return hit
+
+
+def clear_night_block(seq):
+    """手动清除账号的「当晚投稿受限」标记。"""
+    rows = load_accounts()
+    hit = False
+    for a in rows:
+        try:
+            if int(a.get("seq", 0)) != int(seq):
+                continue
+        except (TypeError, ValueError):
+            continue
+        a.pop(FLAG_NIGHT_BLOCK_DATE, None)
+        a.pop(FLAG_NIGHT_BLOCK_MSG, None)
+        hit = True
+        break
+    if hit:
+        save_accounts(rows)
+    return hit
 
 
 def auto_hide(acc, default=True):

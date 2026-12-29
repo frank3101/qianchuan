@@ -987,7 +987,7 @@
       <div style="background:#f6f7f9;border:1px solid var(--line);border-radius:8px;padding:10px 14px;font-size:13.5px;line-height:2">
         <b>状态</b>＝查所有账号抖音/千川登录态　<b>获取素材 20</b>＝确认后一键选品+下载+特效+文案<br>
         <b>发布</b>＝列出账号，回复「发布 1,3」或「发布 all」再确认　<b>爆款 商品ID</b>＝全员多号分发<br>
-        <b>健康分</b>（菜单）＝账号管理开启「夜间补发」且未封禁的账号立即各补发 1 条（回复 Y 确认）<br>
+        <b>健康分</b>（菜单）＝仅列出已开启「夜间补发」且未封禁的账号，可回复序号选单个/多个，或回复 all 全选，确认后各补发 1 条无购物车作品（投稿受限的账号当晚自动跳过）<br>
         <b>Y / N</b>＝确认 / 取消上一步　<b>帮助</b>＝查看指令菜单
       </div>
     </div>
@@ -1912,6 +1912,14 @@ async function dmSetNightPost(seq, on){
     loadDmAccounts();
   }catch(e){ toast('设置失败: '+e.message); }
 }
+async function dmClearNightBlock(seq){
+  if(!confirm('清除账号'+seq+' 的「今晚投稿受限」标记？\n清除后今晚仍可再次尝试补发（若健康分仍受限，发布接口会再次拦截并重新标记）。')) return;
+  try{
+    await api('/api/dymatrix/account/setflag?seq='+seq+'&key=night_block&value=0');
+    toast('账号'+seq+' 已清除今晚投稿受限标记');
+    loadDmAccounts();
+  }catch(e){ toast('清除失败: '+e.message); }
+}
 async function dmSetAutoHide(seq, on){
   const msg = on
     ? `开启账号${seq} 的「发布后设私密」？\n该号抖音作品发布后（千川建计划后）自动设私密/仅自己可见。`
@@ -1986,6 +1994,9 @@ async function loadDmAccounts(){
       const np = a.night_post
         ? `<span class="badge f" style="cursor:pointer" title="夜间补发已开启：每天22:00（或企微菜单确认后）自动补发1条无购物车作品。点击关闭" onclick="event.stopPropagation();dmSetNightPost(${a.seq},false)">补发 ON</span>`
         : `<span class="badge w" style="cursor:pointer" title="夜间补发未开启：点击开启后每晚22:00自动补发1条无购物车作品" onclick="event.stopPropagation();dmSetNightPost(${a.seq},true)">补发 OFF</span>`;
+      const npBlock = a.night_blocked_today
+        ? `<div style="margin-top:3px"><span class="badge" style="cursor:pointer;background:#fde8e8;color:#c62828;font-weight:700" title="${escapeHtml('今晚投稿受限：' + (a.night_block_msg || '抖音返回健康分不足/投稿功能受限') + '。今晚夜间补发自动跳过该号；点击清除标记')}" onclick="event.stopPropagation();dmClearNightBlock(${a.seq})">今晚受限</span></div>`
+        : '';
       const ah = a.auto_hide
         ? `<span class="badge f" style="cursor:pointer" title="发布后设私密已开启：该号抖音作品发布后自动设私密/仅自己可见。点击关闭" onclick="event.stopPropagation();dmSetAutoHide(${a.seq},false)">设私密 ON</span>`
         : `<span class="badge w" style="cursor:pointer" title="发布后设私密已关闭：该号作品发布后保持公开。点击开启" onclick="event.stopPropagation();dmSetAutoHide(${a.seq},true)">不设私密</span>`;
@@ -2018,7 +2029,7 @@ async function loadDmAccounts(){
           <option value="quanyu" ${(a.qc_plan_type||'quanyu')==='quanyu'?'selected':''}>全域投放</option>
           <option value="chengfang" ${a.qc_plan_type==='chengfang'?'selected':''}>乘方</option>
         </select></td>
-        <td>${np}</td>
+        <td>${np}${npBlock}</td>
         <td>${hm}</td>
         <td>${ah}</td>
         <td>${hl}</td>

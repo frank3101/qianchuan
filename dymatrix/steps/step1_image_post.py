@@ -311,18 +311,24 @@ def _publish_one(page, account, ledger, cfg, product, used_vids=None,
                                       "图文作品", log_step, btn)
     else:
         sp.check_publish_verify(page, account, "图文作品", note=f"商品 {product['pid']}")
-        btn.click(timeout=S_TIMEOUT)
-        for _ in range(40):
-            page.wait_for_timeout(1000)
-            sp.check_publish_verify(page, account, "图文作品", note=f"商品 {product['pid']}")
-            if "/content/post/" not in page.url:
-                break
-        else:
-            sp.check_publish_verify(page, account, "图文作品", note=f"商品 {product['pid']}")
-            hint = sp.publish_fail_hint(page, cfg, seq, "image")
-            extra = f"（页面提示：{hint}）" if hint else ""
-            raise RuntimeError(
-                f"点击发布后未离开发布页，可能发布失败{extra}: {page.url}")
+        watcher = sp.watch_publish_response(page)
+        try:
+            btn.click(timeout=S_TIMEOUT)
+            for _ in range(40):
+                page.wait_for_timeout(1000)
+                sp.check_publish_verify(page, account, "图文作品", note=f"商品 {product['pid']}")
+                sp.raise_if_publish_failed(watcher, account)
+                if "/content/post/" not in page.url:
+                    break
+            else:
+                sp.check_publish_verify(page, account, "图文作品", note=f"商品 {product['pid']}")
+                sp.raise_if_publish_failed(watcher, account)
+                hint = sp.publish_fail_hint(page, cfg, seq, "image")
+                extra = f"（页面提示：{hint}）" if hint else ""
+                raise RuntimeError(
+                    f"点击发布后未离开发布页，可能发布失败{extra}: {page.url}")
+        finally:
+            watcher.close()
 
     vid = sp._grab_latest_vid(page, desc, exclude=used_vids)
     if vid:
@@ -388,6 +394,13 @@ def run(page, account, ledger, cfg, products, skip_cart=False):
         except sp.HoldTimeoutError as e:
             # 人工确认模式：等待主人验证超时（未点发布/未等到结果），已企微通知
             print(f"    [人工确认超时] {p['pid']}: {str(e)[:200]}")
+            break
+        except sp.PublishRestrictedError as e:
+            # 健康分不足/投稿功能受限（已打今晚受限标记）：停止本号后续发布
+            sp.health_low_hit = True
+            ledger.log(account["seq"], "step1_image_publish", False,
+                       f"{p['pid']}: {e}")
+            print(f"    [投稿受限] {p['pid']}: {str(e)[:240]}")
             break
         except Exception as e:
             ledger.log(account["seq"], "step1_image_publish", False,

@@ -104,6 +104,13 @@ def run(page, account, ledger, cfg, products):
             # 人工确认模式：等待主人验证超时（未点发布/未等到结果），已企微通知
             print(f"    [人工确认超时] {p['pid']}: {str(e)[:200]}")
             break
+        except PublishRestrictedError as e:
+            # 健康分不足/投稿功能受限（已打今晚受限标记）：停止本号后续发布
+            health_low_hit = True
+            ledger.log(account["seq"], "step1_publish", False,
+                       f"{p['pid']}: {e}")
+            print(f"    [投稿受限] {p['pid']}: {str(e)[:240]}")
+            break
         except Exception as e:
             ledger.log(account["seq"], "step1_publish", False, f"{p['pid']}: {e}")
             print(f"    [失败] {p['pid']}: {str(e)[:300]}")
@@ -465,6 +472,129 @@ def check_publish_verify(page, account, kind="作品", note=""):
         f"→ 已通知企业微信，本轮停止该号后续发布")
 
 
+# ---------- 抖音发布接口 create_v2 响应监听（2026-12-29） ----------
+# 点「发布」后前端会 POST /web/api/media/aweme/create_v2/，失败时返回
+# {"status_code": -2162, "status_msg": "作品发布失败，健康分不足投稿功能受限…"}。
+# 页面 toast 几秒就消失，之前等满 40 秒只剩发文助手自带的「温馨提示」。
+# 点击前挂响应监听：失败立即拿到真实原因，不再空等；
+# 命中健康分不足/投稿受限 → 给账号打「当晚受限」标记并抛错，当晚不再重试。
+_PUBLISH_RESTRICT_MARKERS = ("健康分不足", "投稿功能受限", "发布功能受限",
+                             "投稿受限", "发布受限")
+
+
+class PublishCreateError(RuntimeError):
+    """create_v2 返回 status_code != 0 的真实发布失败。"""
+
+
+class PublishRestrictedError(PublishCreateError):
+    """create_v2 返回健康分不足/投稿功能受限（账号级限制，当晚不再重试）。"""
+
+
+def parse_create_v2_response(data):
+    """从 create_v2 响应 JSON 提取 (status_code, status_msg)；解析不了返回 None。"""
+    if not isinstance(data, dict):
+        return None
+    sc = data.get("status_code")
+    if sc is None:
+        return None
+    msg = (data.get("status_msg") or data.get("status_msg_v2") or
+           data.get("message") or "")
+    return sc, str(msg)
+
+
+def is_publish_restricted_msg(msg):
+    s = str(msg or "")
+    return any(k in s for k in _PUBLISH_RESTRICT_MARKERS)
+
+
+class CreateV2Watcher:
+    """挂在 page 的 response 事件上，记录最近一次 create_v2 的 status_code/status_msg。"""
+
+    def __init__(self, page):
+        self.page = page
+        self.result = None          # {"status_code": sc, "status_msg": msg, "url": ...}
+        self._enabled = True
+        try:
+            page.on("response", self._on_response)
+        except Exception as e:
+            print(f"    [发布监听] 挂载失败（不影响发布）：{e}")
+
+    def _on_response(self, resp):
+        if not self._enabled:
+            return
+        try:
+            url = resp.url or ""
+            if "create_v2" not in url:
+                return
+            req = getattr(resp, "request", None)
+            if req is not None and str(getattr(req, "method", "")).upper() != "POST":
+                return
+            data = resp.json()
+            parsed = parse_create_v2_response(data)
+            if parsed is None:
+                return
+            sc, msg = parsed
+            self.result = {"status_code": sc, "status_msg": msg, "url": url}
+            if sc not in (0, "0"):
+                print(f"    [发布接口] create_v2 返回失败 status_code={sc}：{msg[:160]}")
+        except Exception:
+            return
+
+    def close(self):
+        self._enabled = False
+        try:
+            self.page.remove_listener("response", self._on_response)
+        except Exception:
+            pass
+
+
+def watch_publish_response(page):
+    """点击发布前调用：返回 CreateV2Watcher（.result 为 None 表示还没收到响应）。"""
+    return CreateV2Watcher(page)
+
+
+def create_fail_result(watcher):
+    """watcher 已收到失败响应时返回 (status_code, status_msg)，否则 None。"""
+    r = getattr(watcher, "result", None) if watcher is not None else None
+    if not r:
+        return None
+    sc = r.get("status_code")
+    if sc in (0, "0", None):
+        return None
+    return sc, str(r.get("status_msg") or "")
+
+
+def _mark_publish_restricted(account, msg):
+    """健康分不足/投稿受限：给账号打「当晚受限」标记（当天跳过夜间补发重试）。"""
+    account = account or {}
+    seq = account.get("seq")
+    day = time.strftime("%Y-%m-%d")
+    account["night_block_date"] = day
+    account["night_block_msg"] = str(msg or "")[:300]
+    if seq is not None:
+        try:
+            import accounts_mgr
+            accounts_mgr.mark_night_block(seq, msg, day=day)
+        except Exception as e:
+            print(f"    [warn] 当晚受限标记保存失败: {e}")
+    print(f"    [健康分受限] 账号{seq} 今晚已标记投稿受限，今晚不再重试补发：{str(msg)[:160]}")
+
+
+def raise_if_publish_failed(watcher, account=None):
+    """每轮等待时调用：create_v2 已返回失败则立即抛错（带真实 status_msg）。
+    健康分不足/投稿受限会同时给账号打「当晚受限」标记。"""
+    err = create_fail_result(watcher)
+    if not err:
+        return
+    sc, msg = err
+    if is_publish_restricted_msg(msg):
+        _mark_publish_restricted(account, msg)
+        raise PublishRestrictedError(
+            f"抖音发布受限（status_code={sc}）：{msg or '健康分不足/投稿功能受限'}")
+    raise PublishCreateError(
+        f"抖音发布接口返回失败（status_code={sc}）：{msg or '未知原因'}")
+
+
 # ---------- 发布前人工确认（一次性开关）：暂停在「发布」前等主人验证 ----------
 # 触发：在数据目录(output_dir，容器里 /data/dymatrix)放 hold_publish.json，
 #       如 {"seqs": [3]}（或 {"seqs": ["all"]}）。该号内容填好（标题/话题/挂车/
@@ -705,66 +835,72 @@ def _click_publish_wait_verify(page, account, ledger, cfg, product, kind,
             print(f"    [发布] 点发布失败（稍后重试）: {str(e)[:100]}")
             return False
 
-    _safe_click()
-    notified_at = 0.0
-    popup_was = False
-    reclicks = 0
-    deadline = time.time() + max_wait
-    while time.time() < deadline:
-        page.wait_for_timeout(1000)
-        if "/content/post/" not in page.url:
-            print("    [等待验证] 页面已离开发布页，发布成功")
-            return
-        detail = detect_publish_verify(page)
-        if detail:
-            popup_was = True
-            if not notified_at or time.time() - notified_at > 600:
-                notified_at = time.time()
-                print(f"    [等待验证] 发布弹出验证：{detail[:80]}，等主人完成验证…")
-                _shot_page(page, cfg, f"publish_verify_{seq}_hold.png")
-                ledger.log(seq, log_step, True,
-                           f"[待人工验证] {pid} 发布弹手机验证码，"
-                           f"等待主人完成验证: {detail[:100]}")
-                _wecom_send([
-                    f"🔐 {name}发布{kind}弹出手机验证码",
-                    f"抖音提示：{detail[:160]}",
-                    "→ 请在远程桌面浏览器里完成短信验证，我在这等着，"
-                    "验证完自动继续（不关页面不取消）",
-                    "远程桌面：http://192.168.31.200:16080/vnc.html",
-                ])
-            continue
-        if popup_was:
-            # 验证弹窗消失：先等它自动续发，仍在发布页再补点一次发布
-            popup_was = False
-            still = True
-            for _ in range(8):
-                page.wait_for_timeout(1000)
-                if "/content/post/" not in page.url:
-                    return
-                if detect_publish_verify(page):
-                    popup_was = True
-                    still = False
-                    break
-            if not still:
+    watcher = watch_publish_response(page)
+    try:
+        _safe_click()
+        notified_at = 0.0
+        popup_was = False
+        reclicks = 0
+        deadline = time.time() + max_wait
+        while time.time() < deadline:
+            page.wait_for_timeout(1000)
+            raise_if_publish_failed(watcher, account)
+            if "/content/post/" not in page.url:
+                print("    [等待验证] 页面已离开发布页，发布成功")
+                return
+            detail = detect_publish_verify(page)
+            if detail:
+                popup_was = True
+                if not notified_at or time.time() - notified_at > 600:
+                    notified_at = time.time()
+                    print(f"    [等待验证] 发布弹出验证：{detail[:80]}，等主人完成验证…")
+                    _shot_page(page, cfg, f"publish_verify_{seq}_hold.png")
+                    ledger.log(seq, log_step, True,
+                               f"[待人工验证] {pid} 发布弹手机验证码，"
+                               f"等待主人完成验证: {detail[:100]}")
+                    _wecom_send([
+                        f"🔐 {name}发布{kind}弹出手机验证码",
+                        f"抖音提示：{detail[:160]}",
+                        "→ 请在远程桌面浏览器里完成短信验证，我在这等着，"
+                        "验证完自动继续（不关页面不取消）",
+                        "远程桌面：http://192.168.31.200:16080/vnc.html",
+                    ])
                 continue
-            if reclicks < 3:
+            if popup_was:
+                # 验证弹窗消失：先等它自动续发，仍在发布页再补点一次发布
+                popup_was = False
+                still = True
+                for _ in range(8):
+                    page.wait_for_timeout(1000)
+                    raise_if_publish_failed(watcher, account)
+                    if "/content/post/" not in page.url:
+                        return
+                    if detect_publish_verify(page):
+                        popup_was = True
+                        still = False
+                        break
+                if not still:
+                    continue
+                if reclicks < 3:
+                    reclicks += 1
+                    print("    [等待验证] 验证弹窗已消失但还停在发布页，"
+                          f"自动再点一次发布（第{reclicks}次）")
+                    _safe_click()
+            elif reclicks < 3 and time.time() - st["last_click"] > 25:
                 reclicks += 1
-                print("    [等待验证] 验证弹窗已消失但还停在发布页，"
-                      f"自动再点一次发布（第{reclicks}次）")
+                print(f"    [等待验证] 点发布后 25 秒仍在发布页，自动再点一次（第{reclicks}次）")
                 _safe_click()
-        elif reclicks < 3 and time.time() - st["last_click"] > 25:
-            reclicks += 1
-            print(f"    [等待验证] 点发布后 25 秒仍在发布页，自动再点一次（第{reclicks}次）")
-            _safe_click()
-    _shot_page(page, cfg, f"publish_verify_timeout_{seq}.png")
-    _wecom_send([
-        f"⏰ {name}发布{kind}等待验证/发布结果超时（{max_wait // 60}分钟）",
-        f"商品：{pid}",
-    ])
-    ledger.log(seq, log_step, False,
-               f"{pid}: 等待人工验证/发布结果超时，仍停在发布页")
-    raise HoldTimeoutError(
-        f"等待人工验证/发布超时（{max_wait // 60}分钟）：仍停在发布页 {page.url}")
+        _shot_page(page, cfg, f"publish_verify_timeout_{seq}.png")
+        _wecom_send([
+            f"⏰ {name}发布{kind}等待验证/发布结果超时（{max_wait // 60}分钟）",
+            f"商品：{pid}",
+        ])
+        ledger.log(seq, log_step, False,
+                   f"{pid}: 等待人工验证/发布结果超时，仍停在发布页")
+        raise HoldTimeoutError(
+            f"等待人工验证/发布超时（{max_wait // 60}分钟）：仍停在发布页 {page.url}")
+    finally:
+        watcher.close()
 
 
 class HealthQuotaError(RuntimeError):
@@ -1299,19 +1435,25 @@ def _publish_one(page, account, ledger, cfg, product, used_vids=None,
                                    "视频作品", log_step, btn)
     else:
         check_publish_verify(page, account, "视频作品", note=f"商品 {product['pid']}")
-        btn.click(timeout=S_TIMEOUT)
-        # 发布成功：离开发布页（跳 content/upload 或 content/manage）
-        for _ in range(30):
-            page.wait_for_timeout(1000)
-            check_publish_verify(page, account, "视频作品", note=f"商品 {product['pid']}")
-            if "/content/post/" not in page.url:
-                break
-        else:
-            check_publish_verify(page, account, "视频作品", note=f"商品 {product['pid']}")
-            hint = publish_fail_hint(page, cfg, seq, "video")
-            extra = f"（页面提示：{hint}）" if hint else ""
-            raise RuntimeError(
-                f"点击发布后未离开发布页，可能发布失败{extra}: {page.url}")
+        watcher = watch_publish_response(page)
+        try:
+            btn.click(timeout=S_TIMEOUT)
+            # 发布成功：离开发布页（跳 content/upload 或 content/manage）
+            for _ in range(30):
+                page.wait_for_timeout(1000)
+                check_publish_verify(page, account, "视频作品", note=f"商品 {product['pid']}")
+                raise_if_publish_failed(watcher, account)
+                if "/content/post/" not in page.url:
+                    break
+            else:
+                check_publish_verify(page, account, "视频作品", note=f"商品 {product['pid']}")
+                raise_if_publish_failed(watcher, account)
+                hint = publish_fail_hint(page, cfg, seq, "video")
+                extra = f"（页面提示：{hint}）" if hint else ""
+                raise RuntimeError(
+                    f"点击发布后未离开发布页，可能发布失败{extra}: {page.url}")
+        finally:
+            watcher.close()
 
     vid = _grab_latest_vid(page, desc, exclude=used_vids)
     if vid:
