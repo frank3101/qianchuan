@@ -1309,6 +1309,8 @@ class HotRunReq(BaseModel):
     accounts: str = "all"
     distribute: str = "rotate"
     mode: str = "publish"    # publish=开始批量发布；both=一键采集+发布（先采集全部待采集商品再发布）
+    workers: int = 3         # 账号级并发数（同时最多几个账号在发布）
+    acc_batch: int = 3       # 每个账号每批最多连续发几个商品（一批只等一次 240 秒）
     batch_size: int = 5      # 兼容旧前端，已忽略
 
 
@@ -1325,6 +1327,13 @@ def hot_run(r: HotRunReq):
     mode_raw = (r.mode or "publish").strip()
     if mode_raw not in ("publish", "both"):
         raise HTTPException(400, f"运行模式无效: {mode_raw}")
+    try:
+        workers = int(r.workers if r.workers is not None else 3)
+        acc_batch = int(r.acc_batch if r.acc_batch is not None else 3)
+    except Exception:
+        raise HTTPException(400, "并发数/每批数量无效")
+    if not (1 <= workers <= 10) or not (1 <= acc_batch <= 10):
+        raise HTTPException(400, "并发数/每批数量需在 1~10 之间")
     acc_raw = (r.accounts or "all").strip()
     if not acc_raw or acc_raw.lower() == "all":
         acc = "all"
@@ -1334,13 +1343,15 @@ def hot_run(r: HotRunReq):
             raise HTTPException(400, f"账号参数无效: {acc_raw}")
         acc = ",".join(seqs)
     cmd = [sys.executable, "hot_publish.py", "--accounts", acc,
-           "--mode", mode_raw, "--distribute", dist_raw]
+           "--mode", mode_raw, "--distribute", dist_raw,
+           "--workers", str(workers), "--acc-batch", str(acc_batch)]
     env = dict(_path_env())
     env.update({"XP_SWITCH_ACC": "1", "PYTHONUNBUFFERED": "1"})
     res = _spawn("hot_publish", cmd, DM_DIR, env_extra=env)
     hl.kv_set("last_accounts", acc)
     hl.kv_set("last_distribute", dist_raw)
-    return {**res, "ok": True, "accounts": acc, "distribute": dist_raw, "mode": mode_raw}
+    return {**res, "ok": True, "accounts": acc, "distribute": dist_raw,
+            "mode": mode_raw, "workers": workers, "acc_batch": acc_batch}
 
 
 @app.post("/api/hot/collect")

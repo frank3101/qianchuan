@@ -8,6 +8,7 @@
 import json
 import os
 import sqlite3
+import threading
 import time
 
 import app_settings
@@ -35,11 +36,42 @@ def db_path(cfg):
                         "copies.db")
 
 
+_INIT_PATHS = set()
+_INIT_LOCK = threading.Lock()
+
+
 def _conn(cfg):
+    """并发发布安全：WAL + busy_timeout，schema 每个进程只初始化一次
+    （之前每次连接 executescript(SCHEMA) 会抢写锁）；初始化再加跨进程锁，
+    避免多个 worker 同时建表/切 WAL 互相干扰。初始化用独立连接、完成后再
+    打开业务连接（避免 WAL 切换时已有其它连接开着导致失败）。"""
     p = db_path(cfg)
     os.makedirs(os.path.dirname(p), exist_ok=True)
-    c = sqlite3.connect(p)
-    c.executescript(SCHEMA)
+    if p not in _INIT_PATHS:
+        with _INIT_LOCK:
+            if p not in _INIT_PATHS:
+                from flock_util import file_lock
+                with file_lock(p + ".init.lock", timeout=180):
+                    c0 = sqlite3.connect(p, timeout=30)
+                    try:
+                        c0.execute("PRAGMA busy_timeout=30000")
+                        try:
+                            c0.execute("PRAGMA journal_mode=WAL")
+                        except Exception:
+                            pass
+                        for attempt in range(5):
+                            try:
+                                c0.executescript(SCHEMA)
+                                break
+                            except sqlite3.OperationalError:
+                                if attempt == 4:
+                                    raise
+                                time.sleep(0.5)
+                    finally:
+                        c0.close()
+                _INIT_PATHS.add(p)
+    c = sqlite3.connect(p, timeout=30)
+    c.execute("PRAGMA busy_timeout=30000")
     return c
 
 
@@ -59,14 +91,35 @@ def add(cfg, pid, content, model=""):
     return rid
 
 
-def peek(cfg, pid):
-    """取一条还没用过的文案，没有返回 None。"""
+def peek(cfg, pid, reserve_seq=None):
+    """取一条还没用过的文案，没有返回 None。
+
+    reserve_seq 给了时是「原子领取」：在同一个写事务里取出并立刻标记
+    used_seq / used_at（used_vid 留空，发布成功后由 mark_used 补上）。
+    并发发布同一商品时，不同账号不会拿到同一条文案（谁先领谁得，其余
+    返回 None 由调用方现场 AI 生成新文案）。
+    """
     c = _conn(cfg)
-    row = c.execute(
-        "SELECT id,pid,title,body,tag_seeds,engine FROM copies "
-        "WHERE pid=? AND used_at IS NULL ORDER BY id LIMIT 1",
-        (str(pid),)).fetchone()
-    c.close()
+    try:
+        if reserve_seq is not None:
+            c.isolation_level = None
+            c.execute("BEGIN IMMEDIATE")
+        row = c.execute(
+            "SELECT id,pid,title,body,tag_seeds,engine FROM copies "
+            "WHERE pid=? AND used_at IS NULL ORDER BY id LIMIT 1",
+            (str(pid),)).fetchone()
+        if reserve_seq is not None:
+            if row:
+                c.execute(
+                    "UPDATE copies SET used_seq=?, used_vid='', used_at=? "
+                    "WHERE id=? AND used_at IS NULL",
+                    (reserve_seq, time.strftime("%Y-%m-%d %H:%M:%S"),
+                     row[0]))
+                c.execute("COMMIT")
+            else:
+                c.execute("ROLLBACK")
+    finally:
+        c.close()
     if not row:
         return None
     return {"id": row[0], "pid": row[1], "title": row[2], "desc": row[3] or "",

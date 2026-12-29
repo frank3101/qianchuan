@@ -87,23 +87,65 @@ class Ledger:
         self.path = os.path.join(BASE, cfg.get("db_file", "ledger.db"))
         self._ensure()
 
+    def _new_conn(self):
+        """并发发布（多账号 worker 同时写台账）：WAL + 30s 忙等，避免
+        database is locked；所有连接统一走这里。"""
+        c = sqlite3.connect(self.path, timeout=30)
+        c.row_factory = sqlite3.Row
+        try:
+            c.execute("PRAGMA busy_timeout=30000")
+        except Exception:
+            pass
+        return c
+
     def _ensure(self):
-        with self.conn() as c:
-            for table, extras in (("accounts", _EXTRA_COLS),
-                                  ("products", _PRODUCT_EXTRA_COLS)):
-                cols = {r["name"] for r in c.execute(f"PRAGMA table_info({table})")}
-                for col, ddl in extras.items():
-                    if col not in cols:
-                        c.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
+        # 建表 / 补列 / 开 WAL 只在每个进程第一次建 Ledger 时做一次；
+        # 之前每次 conn() 都 executescript(SCHEMA) 会写锁，多 worker 并发必抢。
+        # 再加跨进程初始化锁：几个账号 worker 同时启动时排队建表/补列，
+        # 避免同时 ALTER TABLE 撞「duplicate column / 写锁」报错。
+        from flock_util import file_lock
+        with file_lock(self.path + ".init.lock", timeout=180):
+            c = self._new_conn()
+            try:
+                try:
+                    c.execute("PRAGMA journal_mode=WAL")
+                except Exception:
+                    pass
+                for attempt in range(5):
+                    try:
+                        c.executescript(SCHEMA)
+                        break
+                    except sqlite3.OperationalError:
+                        if attempt == 4:
+                            raise
+                        time.sleep(0.5)
+                for table, extras in (("accounts", _EXTRA_COLS),
+                                      ("products", _PRODUCT_EXTRA_COLS)):
+                    cols = {r["name"] for r in c.execute(f"PRAGMA table_info({table})")}
+                    for col, ddl in extras.items():
+                        if col not in cols:
+                            try:
+                                c.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
+                                c.commit()
+                            except sqlite3.OperationalError as e:
+                                # 另一个进程刚好同时补了同一列：忽略
+                                if "duplicate column" not in str(e).lower():
+                                    raise
+            finally:
+                c.close()
 
     @contextmanager
     def conn(self):
-        c = sqlite3.connect(self.path)
-        c.row_factory = sqlite3.Row
+        c = self._new_conn()
         try:
-            c.executescript(SCHEMA)
             yield c
             c.commit()
+        except Exception:
+            try:
+                c.rollback()
+            except Exception:
+                pass
+            raise
         finally:
             c.close()
 

@@ -256,7 +256,7 @@ def _publish_one(page, account, ledger, cfg, product, used_vids=None,
     # ---------- 0. 文案 + 商品元数据 + AI 商品图 ----------
     meta = product_meta.get(cfg, product["pid"])
     desc, seeds, need, lib, engine = sp._prepare_copy(
-        cfg, product, meta, title_override)
+        cfg, product, meta, title_override, seq=seq)
     images = _prepare_ai_images(cfg, product, seq, night=night_ai)
 
     # ---------- 1. 打开发布页 + 上传 AI 图片 ----------

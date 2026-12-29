@@ -517,7 +517,7 @@
             <span id="ov-hot" style="font-size:15px;font-weight:700;color:#6d5cf6;background:#f2f0ff;border:1.5px solid #d8d0ff;border-radius:999px;padding:6px 18px;">空闲</span></h2>
           <p class="desc" style="margin-top:6px">按商品ID批量执行：先「开始采集」下载罗盘/蝉选源素材（不在选品表的自动补录；没搜到素材的直接从商品库+选品表删除）→ 再「开始批量发布」按分配方式把待发布商品分给账号：<b>按账号管理的「发布类型」发布</b>（图文=AI 商品图挂购物车 / 视频=账号模板视频挂购物车）→ 千川添加源素材（本地视频）建计划 → 按设置暂停/设私密。也可直接点第二步的「⚡ 一键采集+发布」：自动采集完全部待采集商品后立即开始批量发布。可随时停止，下次点开始从待处理继续。</p>
           <div class="chips">
-            <span class="chip">先采集素材</span><span class="chip">无素材自动删除</span><span class="chip">一键采集+发布</span><span class="chip">3种分配方式</span><span class="chip">跟随账号图文/视频</span><span class="chip">千川源素材建计划</span>
+            <span class="chip">先采集素材</span><span class="chip">无素材自动删除</span><span class="chip">一键采集+发布</span><span class="chip">3种分配方式</span><span class="chip">3账号并发 · 每批3品</span><span class="chip">跟随账号图文/视频</span><span class="chip">千川源素材建计划</span>
           </div>
         </div>
       </div>
@@ -571,6 +571,7 @@
         <b>单商品单号</b>：按账号今日剩余额度分配，余额越多的账号接得越多，同商品不重复上多个号；<br>
         <b>单商品多号</b>：每个商品把所有账号都发过，再轮到下一个商品（图文号用各自 AI 图、视频号用各自账号模板，文案不复用，作品不重复不雷同）。<br>
         <b>发布方式跟随「账号管理」里的发布类型</b>：设为图文（image）的账号发 AI 商品图图文，设为视频（video）的账号发账号模板视频；两者后续都走千川源素材建计划 + 设私密。<br>
+        <b>并发与批量</b>：同时最多 <b>3 个账号</b>并行发布（每个账号独立浏览器、独立进程，不会串号）；每个账号按顺序把自己分到的商品分批发，<b>每批最多 3 个商品</b>——同一批先全部发抖音，只等一次 240 秒，再逐个建千川计划并设私密，然后下一批。<br>
         已发布过的账号自动跳过；还有未采集商品时会先自动采集（无素材自动删除）；超出账号每日发布上限的部分保留「待发布」，下次开始继续。
       </div>
       <div class="desc" id="hot-run-msg" style="margin-top:4px"></div>
@@ -2738,7 +2739,7 @@ async function hotRun(){
   };
   const accTxt = acc==='all' ? '全部账号' : ('账号 '+acc);
   const pendN = (hotItems||[]).filter(x=>x.state==='pending').length;
-  if(!confirm(`确定开始「爆款商品发布」？\n\n发布账号：${accTxt}\n发布方式：跟随账号管理的「发布类型」（图文号发 AI 商品图图文 / 视频号发账号模板视频）\n分配方式：${DIST_TXT[dist]||dist}\n${pendN?('还有 '+pendN+' 个未采集商品，会先自动采集（无素材自动删除商品库+选品表）\n'):''}当前待处理 ${todo} 个（已发布过的账号自动跳过；受账号每日发布上限限制）`)) return;
+  if(!confirm(`确定开始「爆款商品发布」？\n\n发布账号：${accTxt}\n发布方式：跟随账号管理的「发布类型」（图文号发 AI 商品图图文 / 视频号发账号模板视频）\n分配方式：${DIST_TXT[dist]||dist}\n并发：同时最多 3 个账号；每个账号每批最多 3 个商品（一批发完只等一次 240 秒，再统一建千川计划）\n${pendN?('还有 '+pendN+' 个未采集商品，会先自动采集（无素材自动删除商品库+选品表）\n'):''}当前待处理 ${todo} 个（已发布过的账号自动跳过；受账号每日发布上限限制）`)) return;
   try{
     await api('/api/hot/run', {accounts: acc, distribute: dist});
     toast('爆款商品发布已启动（'+accTxt+'）');
@@ -2758,7 +2759,7 @@ async function hotAuto(){
     multi: '单商品多号（每个商品发完所有账号再轮到下一个商品）'
   };
   const accTxt = acc==='all' ? '全部账号' : ('账号 '+acc);
-  if(!confirm(`确定开始「⚡ 一键采集+发布」？\n\n第 1 步：自动采集商品库所有「待采集」商品（当前 ${pendN} 个）\n（罗盘/蝉选搜源素材；不在选品表的自动补录；⚠ 没搜到素材的直接从商品库删除并从选品表同步删除，企微通知）\n\n第 2 步：采集完成后立即批量发布「待发布」商品（当前 ${colN} 个）\n发布账号：${accTxt}\n发布方式：跟随账号管理的「发布类型」（图文号发 AI 商品图图文 / 视频号发账号模板视频）\n分配方式：${DIST_TXT[dist]||dist}\n（已发布过的账号自动跳过；受账号每日发布上限限制，超出部分保留「待发布」）`)) return;
+  if(!confirm(`确定开始「⚡ 一键采集+发布」？\n\n第 1 步：自动采集商品库所有「待采集」商品（当前 ${pendN} 个）\n（罗盘/蝉选搜源素材；不在选品表的自动补录；⚠ 没搜到素材的直接从商品库删除并从选品表同步删除，企微通知）\n\n第 2 步：采集完成后立即批量发布「待发布」商品（当前 ${colN} 个）\n发布账号：${accTxt}\n发布方式：跟随账号管理的「发布类型」（图文号发 AI 商品图图文 / 视频号发账号模板视频）\n分配方式：${DIST_TXT[dist]||dist}\n并发：同时最多 3 个账号；每个账号每批最多 3 个商品（一批发完只等一次 240 秒，再统一建千川计划）\n（已发布过的账号自动跳过；受账号每日发布上限限制，超出部分保留「待发布」）`)) return;
   try{
     await api('/api/hot/run', {accounts: acc, distribute: dist, mode: 'both'});
     toast('一键采集+发布已启动（'+accTxt+'）');

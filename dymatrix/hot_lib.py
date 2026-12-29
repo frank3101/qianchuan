@@ -8,6 +8,7 @@
 import os
 import sqlite3
 import sys
+import threading
 import time
 from contextlib import contextmanager
 
@@ -58,18 +59,56 @@ def _now():
     return time.strftime("%Y-%m-%d %H:%M:%S")
 
 
+_INIT_PATHS = set()
+_INIT_LOCK = threading.Lock()
+
+
+def _new_conn():
+    """WAL + busy_timeout；schema 每个进程只初始化一次（多账号 worker 线程
+    会同时 update_many，不能每次连接都 executescript 抢写锁）。初始化用独立
+    连接、完成后再开业务连接，避免 WAL 切换时已有其它连接开着导致失败。"""
+    p = db_path()
+    if p not in _INIT_PATHS:
+        with _INIT_LOCK:
+            if p not in _INIT_PATHS:
+                from flock_util import file_lock
+                with file_lock(p + ".init.lock", timeout=180):
+                    c0 = sqlite3.connect(p, timeout=30)
+                    try:
+                        c0.execute("PRAGMA busy_timeout=30000")
+                        try:
+                            c0.execute("PRAGMA journal_mode=WAL")
+                        except Exception:
+                            pass
+                        for attempt in range(5):
+                            try:
+                                c0.executescript(SCHEMA)
+                                break
+                            except sqlite3.OperationalError:
+                                if attempt == 4:
+                                    raise
+                                time.sleep(0.3)
+                    finally:
+                        c0.close()
+                _INIT_PATHS.add(p)
+    c = sqlite3.connect(p, timeout=30)
+    c.row_factory = sqlite3.Row
+    c.execute("PRAGMA busy_timeout=30000")
+    return c
+
+
 @contextmanager
 def _conn():
-    c = sqlite3.connect(db_path(), timeout=15)
-    c.row_factory = sqlite3.Row
+    c = _new_conn()
     try:
-        try:
-            c.execute("PRAGMA journal_mode=WAL")
-        except Exception:
-            pass
-        c.executescript(SCHEMA)
         yield c
         c.commit()
+    except Exception:
+        try:
+            c.rollback()
+        except Exception:
+            pass
+        raise
     finally:
         c.close()
 

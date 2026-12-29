@@ -18,17 +18,24 @@
        multi  单商品多号：每个商品把所有账号都发过，再轮到下一个商品
             （同一商品不同账号：AI 图按账号各自生成一批、文案库一条只用一次，
               保证作品不重复/雷同）
+  发布并发：账号级并发（默认 3 个账号同时跑，--workers）；每个账号按顺序把
+       自己的商品队列分批发（每批最多 3 个商品，--acc-batch）：同一批先全部
+       发抖音 → 只等一次 240 秒 → 逐个建千川计划+设私密，再下一批。
+       每个账号一个独立 run.py 子进程（独立进程组，停止时整组终止）；
+       共享数据（台账/文案/AI 图批次/素材段）已加锁或开 WAL。
 
 用法: python hot_publish.py --mode publish --accounts all|1,3,5 --distribute rotate
 """
 import argparse
 import json
 import os
+import queue
 import re
 import signal
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 
 BASE = os.path.dirname(os.path.abspath(__file__))          # /app/dymatrix
@@ -42,6 +49,10 @@ import hot_lib  # noqa: E402
 PY = sys.executable
 CHILD = {"proc": None}
 COLLECT_CHUNK = 5          # 采集内部每批拉几个商品跑 batch_download（不暴露给界面）
+WORKERS = 3                # 账号级并发数：同时最多几个账号在发布（--workers）
+ACC_BATCH = 3              # 每个账号每批最多连续发几个商品（--acc-batch，每批只等一次 240 秒）
+_ACTIVE = set()            # 正在跑的并行 worker 子进程（Popen）
+_ACTIVE_LOCK = threading.Lock()
 DIST_LABELS = {"rotate": "轮转分摊", "single": "单商品单号",
                "multi": "单商品多号"}
 _STATS = {"done": [], "published": [], "failed": [], "deleted": [],
@@ -157,6 +168,67 @@ def run_cmd(cmd, cwd, env):
     finally:
         CHILD["proc"] = None
     return rc, lines
+
+
+def _run_worker_cmd(cmd, cwd, env, tag):
+    """并行账号 worker 的子进程：独立进程组（停止时整组 SIGTERM/SIGKILL，
+    连它启动的 Chrome 一起清掉）；输出逐行加 [账号X·批] 前缀便于分辨。
+    返回 (rc, lines)；启动失败 rc=None。"""
+    say(f"{tag} $ " + " ".join(cmd))
+    try:
+        p = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, text=True, encoding="utf-8",
+                             errors="replace", bufsize=1, start_new_session=True)
+    except Exception as e:
+        return None, [f"[启动失败] {e}"]
+    with _ACTIVE_LOCK:
+        _ACTIVE.add(p)
+    lines = []
+    try:
+        for line in p.stdout:
+            line = line.rstrip("\r\n")
+            print(f"{tag} {line}", flush=True)
+            lines.append(line)
+            if len(lines) > 6000:
+                del lines[:2000]
+        rc = p.wait()
+    finally:
+        with _ACTIVE_LOCK:
+            _ACTIVE.discard(p)
+    return rc, lines
+
+
+def _signal_worker(p, sig):
+    """给 worker 整个进程组发信号（Linux：连它启动的 Chrome 一起终止）；
+    无进程组接口的平台（本地 Windows 测试）退化为终止 worker 本身。"""
+    try:
+        os.killpg(os.getpgid(p.pid), sig)
+    except Exception:
+        try:
+            if sig == getattr(signal, "SIGKILL", None):
+                p.kill()
+            else:
+                p.terminate()
+        except Exception:
+            pass
+
+
+def _kill_active_workers():
+    """终止所有并行 worker（各自进程组）：先 SIGTERM 给 run.py 收尾机会，
+    等不到退出再 SIGKILL。用户点「停止」/异常退出时调用，避免残留继续发。"""
+    with _ACTIVE_LOCK:
+        procs = list(_ACTIVE)
+    for p in procs:
+        _signal_worker(p, signal.SIGTERM)
+    t0 = time.time()
+    # 给 run.py 的 SIGTERM 收尾（pool.stop 关闭该账号 Chrome）留时间；
+    # 超时仍未退出的再整组 SIGKILL。总耗时控制在 webui 的 10 秒强杀之前。
+    while time.time() - t0 < 6 and any(p.poll() is None for p in procs):
+        time.sleep(0.2)
+    sigkill = getattr(signal, "SIGKILL", signal.SIGTERM)
+    for p in procs:
+        if p.poll() is None:
+            _signal_worker(p, sigkill)
 
 
 # ---------------------------------------------------------------- 企业微信
@@ -520,8 +592,9 @@ def collect_batch(items):
 def _last_log_id(cfg):
     db = os.path.join(BASE, cfg.get("db_file", "ledger.db"))
     try:
-        c = sqlite3.connect(db)
+        c = sqlite3.connect(db, timeout=30)
         try:
+            c.execute("PRAGMA busy_timeout=30000")
             r = c.execute("SELECT COALESCE(MAX(id),0) FROM run_log").fetchone()
             return int(r[0] or 0)
         finally:
@@ -553,9 +626,10 @@ def _eval_item(pid, since, lines, seqs, cfg, rc):
     errs_new = []
     new_pub = False     # 本次调用(since 之后)是否真发布了该商品
     try:
-        c = sqlite3.connect(db)
+        c = sqlite3.connect(db, timeout=30)
         c.row_factory = sqlite3.Row
         try:
+            c.execute("PRAGMA busy_timeout=30000")
             for r in c.execute(
                     "SELECT id, seq, step, ok, detail, ts FROM run_log "
                     "WHERE step IN ('step1_publish','step1_image_publish',"
@@ -579,6 +653,10 @@ def _eval_item(pid, since, lines, seqs, cfg, rc):
             for r in c.execute(
                     "SELECT seq, step, detail FROM run_log WHERE id>? AND ok=0 "
                     "ORDER BY id", (since,)):
+                # 并发发布：只认本账号（sel）的失败记录，别把其它账号 worker
+                # 同时写的同商品失败算到本账号头上
+                if int(r["seq"] or 0) not in sel:
+                    continue
                 d = r["detail"] or ""
                 if pid in d:
                     errs_new.append((int(r["seq"] or 0), r["step"], d))
@@ -638,6 +716,15 @@ def _eval_item(pid, since, lines, seqs, cfg, rc):
         return {"state": "collected", "vid": "", "limit_hit": True,
                 "detail": "本轮未轮到（账号今日剩余名额先给了其它商品），"
                           "保留「待发布」，下次开始继续"}
+    # 同一账号一批多个商品时：前面的商品触发账号级停发（健康分/限额/验证码/
+    # 封禁），后面的商品还没轮到、没有任何属于它的失败记录 → 保留「待发布」，
+    # 不能因为同一批日志里有这些字样就把它标成失败
+    if not attempted and any(k in joined for k in (
+            "健康分不足", "验证码", "已标记「封禁」",
+            "购物车视频数量已经达到限额", "今天的抖音发布条数已用完")):
+        return {"state": "collected", "vid": "", "limit_hit": True,
+                "detail": "账号本轮提前停止（健康分/限额/需验证等），"
+                          "本商品保留「待发布」，下次开始继续"}
     # 账号级平台购物车限额（抖音提示"购物车视频数量已经达到限额"）：不是商品
     # 的问题，保留「待发布」等明天再发，不要让用户以为商品失败
     _quota_txt = "购物车视频数量已经达到限额"
@@ -811,13 +898,131 @@ def _lefts_now(plan, ledger, runmod):
             for p in plan}
 
 
+def _build_queues(items, plan, mode):
+    """按账号生成待发布队列（每个账号按顺序的 pid 列表）+ 未分配到的商品。
+    - rotate/single：沿用 _distribute（每个商品只分给 1 个账号）
+    - multi：每个商品依次分给所有还有剩余额度、且没发过该商品的账号
+      （等价于旧版 run.py --account all 的动态分配，只是改为按账号排队执行）
+    返回 ([(seq, [pid...])...], leftover_items)。"""
+    order = [p["seq"] for p in plan]
+    assign = {s: [] for s in order}
+    leftover = []
+    if not order:
+        return [], list(items)
+    if mode in ("rotate", "single"):
+        pairs, leftover = _distribute(items, plan, mode)
+        for s, pids in pairs:
+            assign[s] = list(pids)
+    else:
+        rem = {p["seq"]: p["left"] for p in plan}
+        used = {p["seq"]: set(p["used"]) for p in plan}
+        for it in items:
+            pid = it["pid"]
+            got = False
+            for s in order:
+                if rem[s] > 0 and pid not in used[s]:
+                    assign[s].append(pid)
+                    rem[s] -= 1
+                    got = True
+            if not got:
+                leftover.append(it)
+    return [(s, assign[s]) for s in order if assign[s]], leftover
+
+
+def _aggregate_ev(pid, seqs, evs):
+    """把同一商品在各账号 worker 的判定结果合并成一个商品库状态。
+    - 有账号发布成功：全部已发账号千川计划都建好 → done；有缺计划 → published
+    - 都没发出去：有账号 failed → failed；否则保留 collected（下次继续）"""
+    pub_seqs = sorted(s for s in seqs
+                      if (evs.get(s) or {}).get("state") in ("done", "published"))
+    if pub_seqs:
+        missing = [s for s in pub_seqs if evs[s]["state"] == "published"]
+        vid = ""
+        for s in pub_seqs:
+            if evs[s].get("vid"):
+                vid = evs[s]["vid"]
+                break
+        pub_txt = ",".join(map(str, pub_seqs))
+        if not missing:
+            return {"state": "done", "vid": vid,
+                    "detail": f"已发布作品（账号 {pub_txt}） + 千川计划已建"}
+        return {"state": "published", "vid": vid,
+                "detail": f"已发布作品（账号 {pub_txt}），"
+                          f"千川未建：账号 {','.join(map(str, missing))}"
+                          f"（可到「千川添素材」补建）"}
+    for s in sorted(seqs):
+        ev = evs.get(s) or {}
+        if ev.get("state") == "failed":
+            return {"state": "failed", "vid": "",
+                    "detail": ev.get("detail") or "发布失败"}
+    for s in sorted(seqs):
+        ev = evs.get(s) or {}
+        if ev.get("state") == "collected":
+            return {"state": "collected", "vid": "", "limit_hit": True,
+                    "detail": ev.get("detail") or "保留「待发布」，下次开始继续"}
+    return {"state": "collected", "vid": "", "limit_hit": True,
+            "detail": "保留「待发布」，下次开始继续"}
+
+
+def _account_worker(seq, pids, cfg, results, res_lock):
+    """一个账号 worker：按顺序把自己的商品分批发（每批 ≤ ACC_BATCH 个）：
+    同一批交给一次 run.py（发完本批全部抖音 → 只等一次 240 秒 → 逐个建千川
+    计划+设私密），再下一批。每个账号始终只在一个 worker 里跑，不会同号并发。"""
+    total = (len(pids) + ACC_BATCH - 1) // ACC_BATCH
+    for ci, start in enumerate(range(0, len(pids), ACC_BATCH), 1):
+        chunk = pids[start:start + ACC_BATCH]
+        tag = f"[账号{seq}·{ci}/{total}批]"
+        hot_lib.update_many(
+            chunk, state="publishing",
+            detail=f"发布中（账号{seq} 第{ci}/{total}批，本批{len(chunk)}个）："
+                   f"按账号发布类型（图文/视频）→ 千川建计划…")
+        since = _last_log_id(cfg)
+        cmd = [PY, "run.py", "publish", "--pid", ",".join(chunk),
+               "--real", "--no-fill", "--account", str(seq)]
+        rc, lines = _run_worker_cmd(cmd, BASE, _child_env("publish"), tag)
+        say(f"{tag} run.py 结束 rc={rc}，读取台账判定本批 {len(chunk)} 个商品…")
+        if rc is None:
+            # 子进程根本没启动（异常）：保留待发布，下次可继续
+            with res_lock:
+                for pid in chunk:
+                    results[(pid, seq)] = {
+                        "state": "collected", "vid": "", "limit_hit": True,
+                        "detail": f"发布启动失败（{(lines[0] if lines else '')[:100]}），"
+                                  f"保留「待发布」"}
+            continue
+        for pid in chunk:
+            try:
+                ev = _eval_item(pid, since, lines, [seq], cfg,
+                                rc if rc is not None else 1)
+            except Exception as e:
+                ev = {"state": "collected", "vid": "",
+                      "detail": f"发布结果判定异常（{str(e)[:80]}），保留「待发布」"}
+            with res_lock:
+                results[(pid, seq)] = ev
+
+
+def _worker_loop(q, cfg, results, res_lock):
+    while True:
+        try:
+            seq, pids = q.get(block=False)
+        except queue.Empty:
+            return
+        try:
+            _account_worker(seq, pids, cfg, results, res_lock)
+        except Exception as e:
+            say(f"[账号{seq}] worker 异常: {type(e).__name__}: {str(e)[:160]}")
+
+
 def publish_flow(items, accounts, mode):
-    """按分配方式把「待发布」商品分给账号并发布。返回 'done'/'limit'/'abort'。"""
+    """按分配方式把「待发布」商品分给账号，账号级并发发布（默认 3 个账号同时）。
+    返回 'limit' / ''。"""
     mode = mode if mode in DIST_LABELS else "rotate"
     seqs = _sel_seqs(accounts)
     cfg = _load_cfg()
     say("\n" + "=" * 70)
     say(f"【发布作品+千川】待发布 {len(items)} 个商品，分配方式：{DIST_LABELS[mode]}")
+    say(f"    并发：同时最多 {WORKERS} 个账号；每个账号每批最多 {ACC_BATCH} 个商品"
+        f"（一批发完只等一次 240 秒后统一建计划）")
     say("    方式：按账号管理的「发布类型」（图文=AI 商品图挂车 / 视频=账号模板视频挂车）→ 千川添加源素材(本地视频)建计划")
     say("=" * 70)
     plan, ledger, runmod = _account_plan(seqs, cfg)
@@ -828,76 +1033,83 @@ def publish_flow(items, accounts, mode):
         say("[发布] 没有可用账号")
         return "done"
     all_seqs = [p["seq"] for p in plan]
-    account_arg = ("all" if str(accounts).strip().lower() == "all"
-                   else ",".join(str(s) for s in all_seqs))
-    limit_hit = False
 
-    if mode == "multi":
-        # 单商品多号：外层按商品顺序，每个商品依次发到所有账号；发完再下一个商品
-        for idx, it in enumerate(items, 1):
+    queues, leftover = _build_queues(items, plan, mode)
+    say(f"\n[{DIST_LABELS[mode]}] 分配结果（按账号执行，每账号每批 ≤{ACC_BATCH} 个）：")
+    got = {seq for seq, _ in queues}
+    for seq, pids in queues:
+        batches = [pids[i:i + ACC_BATCH] for i in range(0, len(pids), ACC_BATCH)]
+        say(f"    账号{seq} ← {len(pids)} 个（{len(batches)} 批）：{', '.join(pids)}")
+        for bi, b in enumerate(batches, 1):
+            say(f"      第{bi}批：{', '.join(b)}")
+    for seq in all_seqs:
+        if seq not in got:
+            say(f"    账号{seq} ← 0 个")
+    if leftover:
+        say(f"    未分配到（今日额度为 0 或该号已发过）：{len(leftover)} 个")
+
+    assigned_by_pid = {}
+    for seq, pids in queues:
+        for pid in pids:
+            assigned_by_pid.setdefault(pid, []).append(seq)
+    for pid, sks in assigned_by_pid.items():
+        hot_lib.update(
+            pid, state="publishing",
+            detail=f"发布中：{len(sks)} 个账号并发（每账号每批≤{ACC_BATCH}个）"
+                   f" → 千川建计划…")
+
+    results = {}
+    res_lock = threading.Lock()
+    if queues:
+        q = queue.Queue()
+        for seq, pids in queues:
+            q.put((seq, pids))
+        nworkers = max(1, min(WORKERS, len(queues)))
+        threads = []
+        try:
+            for i in range(nworkers):
+                t = threading.Thread(target=_worker_loop,
+                                     args=(q, cfg, results, res_lock),
+                                     name=f"hot-acc-{i}", daemon=True)
+                t.start()
+                threads.append(t)
+            while any(t.is_alive() for t in threads):
+                time.sleep(0.2)
+        finally:
+            # 停止/异常：把还在跑的 worker 进程组（含其 Chrome）整组终止，
+            # 否则用户点「停止」后它们可能继续发作品
+            _kill_active_workers()
+            t0 = time.time()
+            while any(t.is_alive() for t in threads) and time.time() - t0 < 3:
+                time.sleep(0.1)
+
+    # 所有账号 worker 结束（或被停止）后，按商品聚合各账号结果写回商品库
+    for pid, sks in assigned_by_pid.items():
+        evs = {}
+        for s in sks:
+            ev = results.get((pid, s))
+            if ev is None:
+                ev = {"state": "collected", "vid": "", "limit_hit": True,
+                      "detail": "发布中断，保留「待发布」，下次开始继续"}
+            evs[s] = ev
+        _record_eval(pid, _aggregate_ev(pid, sks, evs))
+
+    if leftover:
+        # 未分配到的：有账号还没发过但今日没额度 → 保留「待发布」等下次；
+        # 所有选中账号都已发过 → 读台账判定（已完成/已发布待补建）
+        since0 = _last_log_id(cfg)
+        used_map = {p["seq"]: p["used"] for p in plan}
+        required = [p["seq"] for p in plan if not p.get("skip")]
+        for it in leftover:
             pid = it["pid"]
-            lefts = _lefts_now(plan, ledger, runmod)
-            if sum(lefts.values()) <= 0:
-                say("\n[单商品多号] 各账号今日剩余额度均为 0，剩余商品保留「待发布」")
-                limit_hit = True
-                break
-            left_txt = "，".join(f"账号{s}剩{lefts[s]}" for s in all_seqs)
-            say(f"\n[单商品多号] 第 {idx}/{len(items)} 个商品 {pid}："
-                f"依次发到所有有剩余额度的账号（{left_txt}）")
-            hot_lib.update(pid, state="publishing",
-                           detail="发布中：按账号发布类型（图文/视频）→ 千川建计划…")
-            cfg2, since, rc, lines = _publish_cmd([pid], account_arg)
-            if rc is None:
-                hot_lib.update(pid, state="collected",
-                               detail=f"发布中断（{lines[0][:100]}），可再次开始继续")
-                say(f"[发布] 启动失败: {lines[0]}")
-                return "abort"
-            say(f"[发布] run.py 结束 rc={rc}，读取台账判定 {pid}…")
-            ev = _eval_item(pid, since, lines, all_seqs, cfg2, rc)
+            lacking = [s for s in required if pid not in used_map.get(s, set())]
+            if lacking:
+                ev = {"state": "collected", "vid": "", "limit_hit": True,
+                      "detail": f"今日剩余额度已用完，保留「待发布」"
+                                f"（未发账号 {','.join(map(str, lacking))}）"}
+            else:
+                ev = _eval_item(pid, since0, [], all_seqs, cfg, 0)
             _record_eval(pid, ev)
-            if ev.get("limit_hit"):
-                limit_hit = True
-                break
-    else:
-        assign, leftover = _distribute(items, plan, mode)
-        say(f"\n[{DIST_LABELS[mode]}] 分配结果：")
-        for seq, pids in assign:
-            say(f"    账号{seq} ← {len(pids)} 个：{', '.join(pids)}")
-        got = {seq for seq, _ in assign}
-        for seq in all_seqs:
-            if seq not in got:
-                say(f"    账号{seq} ← 0 个")
-        if leftover:
-            say(f"    未分配到（今日额度为 0 或该号已发过）：{len(leftover)} 个")
-        for seq, pids in assign:
-            hot_lib.update_many(pids, state="publishing",
-                                detail=f"发布中（账号{seq}）：按账号发布类型（图文/视频）→ 千川建计划…")
-            cfg2, since, rc, lines = _publish_cmd(pids, str(seq))
-            if rc is None:
-                hot_lib.update_many(pids, state="collected",
-                                    detail=f"发布中断（{lines[0][:100]}），可再次开始继续")
-                say(f"[发布] 启动失败: {lines[0]}")
-                return "abort"
-            say(f"[发布] 账号{seq} run.py 结束 rc={rc}，读取台账判定本账号商品…")
-            for pid in pids:
-                ev = _eval_item(pid, since, lines, [seq], cfg2, rc)
-                _record_eval(pid, ev)
-        if leftover:
-            # 未分配到的：有账号还没发过但今日没额度 → 保留「待发布」等下次；
-            # 所有选中账号都已发过 → 读台账判定（已完成/已发布待补建）
-            since0 = _last_log_id(cfg)
-            used_map = {p["seq"]: p["used"] for p in plan}
-            required = [p["seq"] for p in plan if not p.get("skip")]
-            for it in leftover:
-                pid = it["pid"]
-                lacking = [s for s in required if pid not in used_map.get(s, set())]
-                if lacking:
-                    ev = {"state": "collected", "vid": "", "limit_hit": True,
-                          "detail": f"今日剩余额度已用完，保留「待发布」"
-                                    f"（未发账号 {','.join(map(str, lacking))}）"}
-                else:
-                    ev = _eval_item(pid, since0, [], all_seqs, cfg, 0)
-                _record_eval(pid, ev)
     return "limit" if hot_lib.count_state("collected") > 0 else ""
 
 
@@ -994,6 +1206,7 @@ def _summary_notify(result, mode="publish"):
 
 
 def main():
+    global WORKERS, ACC_BATCH
     ap = argparse.ArgumentParser()
     ap.add_argument("--accounts", default="all",
                     help="all 或账号序号逗号分隔（如 1,3,5）")
@@ -1001,11 +1214,17 @@ def main():
                     help="collect=只采集（开始采集）；publish=开始批量发布；both=一键采集+发布（先采集再发布）")
     ap.add_argument("--distribute", choices=list(DIST_LABELS), default="rotate",
                     help="publish 分配方式：rotate 轮转分摊 / single 单商品单号 / multi 单商品多号")
+    ap.add_argument("--workers", type=int, default=WORKERS,
+                    help="账号级并发数（默认 %d：同时最多几个账号在发布）" % WORKERS)
+    ap.add_argument("--acc-batch", type=int, default=ACC_BATCH,
+                    help="每个账号每批最多连续发几个商品（默认 %d，一批发完只等一次 240 秒）" % ACC_BATCH)
     ap.add_argument("--batch-size", type=int, default=5,
                     help="兼容旧参数（已不使用，采集内部固定每批 %d 个）" % COLLECT_CHUNK)
     args = ap.parse_args()
     mode = args.mode if args.mode in ("publish", "collect", "both") else "publish"
     distribute = args.distribute if args.distribute in DIST_LABELS else "rotate"
+    WORKERS = max(1, min(10, int(args.workers or WORKERS)))
+    ACC_BATCH = max(1, min(10, int(args.acc_batch or ACC_BATCH)))
     signal.signal(signal.SIGTERM, _on_term)
     try:
         signal.signal(signal.SIGINT, _on_term)
@@ -1024,7 +1243,8 @@ def main():
             hot_lib.kv_set("last_distribute", distribute)
             label = "一键采集+发布" if mode == "both" else "开始批量发布"
             say(f"[爆款商品发布] 启动「{label}」：账号={args.accounts}，"
-                f"分配方式={DIST_LABELS[distribute]}")
+                f"分配方式={DIST_LABELS[distribute]}，并发={WORKERS}个账号，"
+                f"每账号每批≤{ACC_BATCH}个商品")
         result = _loop(args.accounts, mode, distribute)
     except SystemExit:
         say("\n[停止] 收到停止信号：已中断当前子任务，未完成商品保留在库中，下次继续")

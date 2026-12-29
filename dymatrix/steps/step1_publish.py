@@ -910,7 +910,7 @@ def _add_declaration(page, decl, tries=3):
             page.wait_for_timeout(2000)
 
 
-def _prepare_copy(cfg, product, meta, title_override=None):
+def _prepare_copy(cfg, product, meta, title_override=None, seq=None):
     """准备标题 + 话题种子。
 
     title_override 用于夜间健康分作品：标题直接=当天日期，不带话题、
@@ -921,7 +921,11 @@ def _prepare_copy(cfg, product, meta, title_override=None):
         return title_override, [], 0, None, "夜间日期"
     title_src = meta["title"] or product["pid"]
     # 文案：优先取「文案库」里批量预生成的；没有库存才现场调 AI
-    lib = copy_lib.peek(cfg, product["pid"])
+    # 真实发布时用原子领取（reserve_seq=当前账号）：并发发同一商品时
+    # 不同账号不会拿到同一条文案；演练模式不占用文案库存。
+    _real = bool((cfg.get("publish") or {}).get("confirm"))
+    lib = copy_lib.peek(cfg, product["pid"],
+                        reserve_seq=seq if (_real and seq is not None) else None)
     if lib:
         content = lib
         content["desc"] = ""
@@ -1162,7 +1166,7 @@ def _publish_one(page, account, ledger, cfg, product, used_vids=None,
     print(f"    [特效视频] {os.path.basename(fx)}")
     meta = product_meta.get(cfg, product["pid"])
     desc, seeds, need, lib, engine = _prepare_copy(
-        cfg, product, meta, title_override)
+        cfg, product, meta, title_override, seq=seq)
 
     # ---------- 1. 打开发布页 + 上传 ----------
     page.goto(PUBLISH_URL, wait_until="domcontentloaded", timeout=60000)

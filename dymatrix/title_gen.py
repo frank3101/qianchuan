@@ -397,6 +397,15 @@ def _fit_qc(result, tag_count=5, budget=QC_BUDGET, title_cap=DESC_LIMIT):
 
 
 def generate_content(cfg, pid, product_title=None, allow_local=False):
+    """主入口（并发安全）：跨进程锁串行「读已用标题 → AI 生成 → 记录已用」，
+    避免多个账号同时生成时拿到同一个标题（used_copy.json 也受锁保护）。"""
+    from flock_util import file_lock
+    lock_path = os.path.join(app_settings.data_dir(), "used_copy.lock")
+    with file_lock(lock_path, timeout=300):
+        return _generate_content_locked(cfg, pid, product_title, allow_local)
+
+
+def _generate_content_locked(cfg, pid, product_title=None, allow_local=False):
     """主入口：纯 AI 生成；未配置或调用失败直接抛错，绝不返回本地模板文案。
 
     allow_local 保留仅为兼容旧调用签名，已失效——无论传什么都只用 AI。

@@ -697,11 +697,20 @@ def compose(prod_dir, pid, account, cfg=None, verbose=True):
     if not segs:
         if verbose:
             print(f'  [模板特效] {pid} 无素材段，先预生成')
-        prepare_segments(prod_dir, pid, count=3, cfg=cfg, verbose=verbose)
-        segs = sorted((os.path.join(seg_dir, f) for f in os.listdir(seg_dir)
-                       if f.startswith('seg_') and f.lower().endswith('.mp4')
-                       and not f.startswith('_tmp')), key=os.path.getmtime) \
-            if os.path.isdir(seg_dir) else []
+        # 并发发布：多个账号可能同时首次发同一商品，素材段是商品级共享文件，
+        # 按商品加锁并二次检查，避免两个 worker 同时往「素材段」里重复生成/抢写
+        from flock_util import file_lock
+        with file_lock(os.path.join(seg_dir, '.prepare.lock'), timeout=900):
+            segs = sorted((os.path.join(seg_dir, f) for f in os.listdir(seg_dir)
+                           if f.startswith('seg_') and f.lower().endswith('.mp4')
+                           and not f.startswith('_tmp')), key=os.path.getmtime) \
+                if os.path.isdir(seg_dir) else []
+            if not segs:
+                prepare_segments(prod_dir, pid, count=3, cfg=cfg, verbose=verbose)
+                segs = sorted((os.path.join(seg_dir, f) for f in os.listdir(seg_dir)
+                               if f.startswith('seg_') and f.lower().endswith('.mp4')
+                               and not f.startswith('_tmp')), key=os.path.getmtime) \
+                    if os.path.isdir(seg_dir) else []
     if not segs:
         return ''
     seg = random.choice(segs)

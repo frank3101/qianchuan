@@ -174,6 +174,24 @@ def _all_image_hashes(ai_dir, exclude_dir=None):
 def ensure_ai_images(cfg, prod_dir, pid, count=None, prompt=None,
                      regenerate=False, verbose=True, seq=None,
                      night=False, dedupe_retries=2):
+    """确保该商品有可用的 AI 重绘图片，返回图片绝对路径列表（并发安全）。
+
+    并发发布时多个账号可能同时给同一个商品生图：按商品目录加跨进程文件锁，
+    让「读清单 → 选/分配批次号 → 生成 → 写清单」串行，避免抢同一个批次号
+    互相覆盖；不同商品互不阻塞。其余参数含义见 _ensure_ai_images_impl。
+    """
+    from flock_util import file_lock
+    adir = ai_image_dir(os.path.abspath(prod_dir))
+    with file_lock(os.path.join(adir, ".ensure.lock"), timeout=900):
+        return _ensure_ai_images_impl(
+            cfg, prod_dir, pid, count=count, prompt=prompt,
+            regenerate=regenerate, verbose=verbose, seq=seq,
+            night=night, dedupe_retries=dedupe_retries)
+
+
+def _ensure_ai_images_impl(cfg, prod_dir, pid, count=None, prompt=None,
+                           regenerate=False, verbose=True, seq=None,
+                           night=False, dedupe_retries=2):
     """确保该商品有可用的 AI 重绘图片，返回图片绝对路径列表。
 
     - 原主图不动；AI 图存 <prod_dir>/ai_images/<批次>/，一套图一个子目录
