@@ -635,6 +635,7 @@ def run_step(step_name, seqs, cfg, pid=None, day=None, post_type=None,
     # 会导致粉丝数/每日上限/手动登记 UPDATE 影响 0 行。每次发布前幂等同步。
     ledger.sync_accounts(load_accounts())
     sweep_jobs = []    # 发布流程收尾清单：每个发布过作品的账号记一条
+    health_skip = []   # 健康分不足被跳过的账号（publish 时企微提示）
     try:
         for seq in seqs:
             acc = next((a for a in load_accounts() if a["seq"] == seq), None)
@@ -643,7 +644,6 @@ def run_step(step_name, seqs, cfg, pid=None, day=None, post_type=None,
                 continue
             # 2026-12-05 用户规则：账号被标记「封禁」时，
             # 即使全选账号一键发布，也不发布任何作品、直接跳过该号。
-            # （「健康分不足」按购物车每天 1 次/每周 3 次限制，不再完全跳过）
             # 只拦会公开/发布作品的动作（publish / 演练 / 补建千川）；
             # 隐藏作品、暂停计划、粉丝采集不受限（安全操作，更该执行）。
             if accounts_mgr.banned(acc) and step_name in (
@@ -651,6 +651,17 @@ def run_step(step_name, seqs, cfg, pid=None, day=None, post_type=None,
                 print(f"[跳过] 账号{seq} {acc['name']} 已标记「封禁」"
                       f"→ 不发布任何作品，本任务跳过该号"
                       f"（要恢复发布请到账号管理关掉该标记）")
+                continue
+            # 2026-12-30 用户规则：账号标记「健康分不足」时，不自动发布任何作品
+            # （即使一键发布/爆款发布里选中该号，也跳过留给主人手动发布）。
+            # 只拦会发布作品的 publish / rehearse；夜间补发走 run_night_health
+            # 不经过这里，不受影响；隐藏/暂停/补建千川也不受影响。
+            if accounts_mgr.health_low(acc) and step_name in (
+                    "publish", "rehearse"):
+                print(f"[跳过] 账号{seq} {acc['name']} 已标记「健康分不足」"
+                      f"→ 不自动发布作品（请手动发布），本任务跳过该号")
+                if step_name == "publish":
+                    health_skip.append((seq, acc.get("name") or f"账号{seq}"))
                 continue
             print(f"=== 账号{seq} {acc['name']} ===")
             since = ledger.last_log_id()    # 本次运行汇总的起点
@@ -1336,7 +1347,25 @@ def run_step(step_name, seqs, cfg, pid=None, day=None, post_type=None,
                               f"{str(e)[:140]}，请手动到千川后台检查暂停")
                 print("=== 收尾阶段结束 ===")
     finally:
+        if health_skip:
+            names = "、".join(f"{nm}(账号{s})" for s, nm in health_skip)
+            _send_wecom(
+                f"【一键发布】健康分不足，已跳过自动发布（未发布作品，请手动发布）：{names}")
         pool.stop()
+
+
+def _send_wecom(msg):
+    """尽力推送企业微信文本通知；推送失败不影响主流程。"""
+    try:
+        webui_dir = os.path.join(os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__))), "webui")
+        if webui_dir not in sys.path:
+            sys.path.insert(0, webui_dir)
+        import wecom
+        r = wecom.send_text(msg)
+        print(f"    [企微] 通知已推送: {msg[:120]} -> {r}")
+    except Exception as e:
+        print(f"    [企微] 通知推送失败: {e}")
 
 
 def _notify_night_result(account, ok, reason=""):

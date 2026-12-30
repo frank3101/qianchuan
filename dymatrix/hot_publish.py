@@ -795,7 +795,11 @@ def _account_plan(seqs, cfg):
             continue
         if accounts_mgr.banned(acc):
             count, src = 0, "封禁"
-        elif accounts_mgr.health_low(acc) or _quota_cached(ledger, seq, cfg):
+        elif accounts_mgr.health_low(acc):
+            # 2026-12-30：健康分不足账号不自动发布作品（留给主人手动发布），
+            # 分配时直接按 0 额度处理，商品让给其它正常账号。
+            count, src = 0, "健康分不足（不自动发布，需手动发布）"
+        elif _quota_cached(ledger, seq, cfg):
             count, src = runmod.decide_publish_count(None, acc, ledger, cfg)
         else:
             try:
@@ -813,7 +817,8 @@ def _account_plan(seqs, cfg):
                      "done": int(done),
                      "left": max(0, int(count or 0) - int(done)),
                      "used": ledger.used_pids(seq),
-                     "skip": bool(accounts_mgr.banned(acc))})
+                     "skip": bool(accounts_mgr.banned(acc)
+                                  or accounts_mgr.health_low(acc))})
     return plan, ledger, runmod
 
 
