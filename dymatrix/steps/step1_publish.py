@@ -125,7 +125,8 @@ def _prod_dir(cfg, product):
 
 # 发票资质拦截：商家设「有开票能力的作者才带货」，当前账号没开佣金发票权限，
 # 商品加不进购物车。这类商品其他号也带不了，留着只会每次发布都卡 20s 超时再报错。
-# 命中就把整张商品文件夹移入回收站（选品表 Excel 不动），下次扫描不再选中它。
+# 命中就把整张商品文件夹移入回收站，并同步从选品表删掉对应行（只移文件夹不删行，
+# 商品池会一直把残留行显示成「待下载」）。
 _INVOICE_MARKERS = (
     "有开具发票能力的作者才带货",
     "支持开具佣金发票",
@@ -139,25 +140,33 @@ def _invoice_blocked(body):
 
 
 def _remove_invoice_blocked_product(cfg, product):
-    """把发票拦截商品的文件夹移入回收站（可恢复），选品表不删。
+    """把发票拦截商品的文件夹移入回收站（可恢复），并同步从选品表删掉对应行。
 
-    返回回收站路径；移除失败返回空串（不影响主流程报错）。
+    返回 (回收站路径, 选品表删除行数)；文件夹未移动时回收站路径为空串。
+    任何一步失败只打印日志（不影响主流程报错）。
     """
     pid = str(product.get("pid") or "")
     prod_dir = _prod_dir(cfg, product)
     root = cfg.get("assets_root") or os.path.dirname(prod_dir.rstrip("/"))
-    if not pid.isdigit() or not os.path.isdir(prod_dir):
-        return ""
+    trash_root = ""
+    if pid.isdigit() and os.path.isdir(prod_dir):
+        try:
+            ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+            trash_root = os.path.join(os.path.dirname(root.rstrip("/")) or "/data",
+                                      "素材清理回收", f"{ts}-发票拦截")
+            os.makedirs(trash_root, exist_ok=True)
+            shutil.move(prod_dir, os.path.join(trash_root, pid))
+        except Exception as e:
+            print(f"    [发票拦截] 商品文件夹移入回收站失败: {e}")
+            trash_root = ""
+    excel_n = 0
     try:
-        ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-        trash_root = os.path.join(os.path.dirname(root.rstrip("/")) or "/data",
-                                  "素材清理回收", f"{ts}-发票拦截")
-        os.makedirs(trash_root, exist_ok=True)
-        shutil.move(prod_dir, os.path.join(trash_root, pid))
-        return trash_root
+        sheet = cfg.get("selection_sheet") or ""
+        if pid.isdigit() and sheet:
+            excel_n = _sheet_delete_pid(sheet, pid)
     except Exception as e:
-        print(f"    [发票拦截] 商品文件夹移入回收站失败: {e}")
-        return ""
+        print(f"    [发票拦截] 选品表删行失败（Excel 可能被占用）: {e}")
+    return trash_root, excel_n
 
 
 class InvoiceBlockedError(RuntimeError):
@@ -1104,11 +1113,16 @@ def _handle_cart_blocked(page, account, ledger, cfg, product, body=None):
     _check_platform_cart_quota(page, account, body)
     if _invoice_blocked(body):
         pid_s = str(product.get("pid") or "")
-        trash = _remove_invoice_blocked_product(cfg, product)
-        msg = (f"商品需开票资质（有开具发票能力的作者才带货），"
-               f"其他号也无法挂车，已移入回收站"
-               f"（{os.path.basename(trash) if trash else '移除失败'}）"
-               f"；选品表保留")
+        trash, excel_n = _remove_invoice_blocked_product(cfg, product)
+        parts = [f"素材文件夹已移入回收站({os.path.basename(trash)})"
+                 if trash else
+                 "素材文件夹未移动（原目录已不存在或移动失败）"]
+        if excel_n:
+            parts.append(f"选品表删 {excel_n} 行")
+        else:
+            parts.append("选品表未删行")
+        msg = ("商品需开票资质（有开具发票能力的作者才带货），"
+               "其他号也无法挂车，已清除该商品：" + "，".join(parts))
         print(f"    [发票拦截] {pid_s}: {msg}")
         raise InvoiceBlockedError(msg)
     if _cart_closed_blocked(body):
@@ -1220,7 +1234,7 @@ def _attach_cart(page, account, ledger, cfg, product, meta):
 
     # 3.2.1 拦截检测：添加链接后可能出现
     #   ① 健康分不足（账号级）：企微通知 + 抛 HealthLowError 停止该号发布
-    #   ② 发票资质拦截：商品加不进购物车 → 移入回收站(选品表保留)
+    #   ② 发票资质拦截：商品加不进购物车 → 移入回收站 + 选品表删行
     #   ③ 商品推广状态已关闭/未搜索到对应商品：所有号都挂不了车
     #      → 整件商品清除（素材文件夹移回收站 + 选品表删行 + 台账删记录）
     # 这些情况短标题弹窗都不会出现，必须在这里拦住，否则 3.3 白等 20s 超时。

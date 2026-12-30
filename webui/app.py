@@ -753,9 +753,20 @@ def pool_cleanup(r: PoolCleanupReq):
         except Exception as e:
             errs.append({"pid": it["pid"], "error": str(e)})
     msg = f"已移走 {len(moved)} 个文件夹到 {trash_root}"
+    # 同步删选品表对应行，避免残留行在商品池里永远显示「待下载」
+    excel_removed = 0
+    sheet = s.get("xp_xlsx") or ""
+    if moved and sheet and os.path.exists(sheet):
+        try:
+            excel_removed = _sheet_delete_pids(sheet, [it["pid"] for it in moved])
+            if excel_removed:
+                msg += f"，选品表删 {excel_removed} 行"
+        except Exception as e:
+            errs.append({"pid": "-", "error": f"选品表删行失败: {e}"})
     if errs:
         msg += f"；{len(errs)} 个失败: " + "; ".join(e["pid"] for e in errs)
-    return {"ok": True, "moved": moved, "errors": errs, "trash": trash_root, "msg": msg}
+    return {"ok": True, "moved": moved, "errors": errs, "trash": trash_root,
+            "excel_removed": excel_removed, "msg": msg}
 
 
 class PoolDeleteReq(BaseModel):

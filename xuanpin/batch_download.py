@@ -182,8 +182,68 @@ def clean_empty_product_dirs(out_root=None):
     return moved, trash_dir
 
 
+def _sheet_delete_pids(pids, sheet=None):
+    """清理空壳/素材过少的商品移入回收站后, 同步从选品表删掉对应行。
+    首次改表前备份 .bak-清理删除; 表被占用/保存失败只记日志(不影响采集)。
+    返回删除的行数。"""
+    path = sheet or XLSX
+    want = set(str(p) for p in (pids or []) if str(p).strip())
+    if not path or not want or not os.path.exists(path):
+        return 0
+    try:
+        bak = path + ".bak-清理删除"
+        if not os.path.exists(bak):
+            try:
+                shutil.copy2(path, bak)
+            except Exception:
+                pass
+        wb = load_workbook(path)
+        try:
+            ws = wb.active
+            head = [c.value for c in ws[1]] if ws.max_row >= 1 else []
+            lcol = next((i for i, h in enumerate(head)
+                         if h and ("链接" in str(h) or "url" in str(h).lower())), None)
+            if lcol is None:
+                lcol = next((i for i, c in enumerate(head)
+                             if c and str(c).startswith("http")), None)
+            if lcol is None:
+                return 0
+            drop = []
+            for row in ws.iter_rows(min_row=2):
+                link = str(row[lcol].value or "") if len(row) > lcol else ""
+                m = re.search(r"[?&]id=(\d{15,25})", link)
+                if m and m.group(1) in want:
+                    drop.append(row[0].row)
+            for ridx in reversed(drop):
+                ws.delete_rows(ridx, 1)
+            removed = len(drop)
+            if removed:
+                tmp = path + ".clean.tmp"
+                ok = False
+                for _ in range(4):
+                    try:
+                        wb.save(tmp)
+                        os.replace(tmp, path)
+                        ok = True
+                        break
+                    except PermissionError:
+                        time.sleep(2)
+                if not ok:
+                    wb.save(path)
+            return removed
+        finally:
+            try:
+                wb.close()
+            except Exception:
+                pass
+    except Exception as e:
+        log(f"  ! 选品表删行失败(不影响采集): {type(e).__name__} {e}")
+        return 0
+
+
 def _maybe_autoclean():
-    """采集收尾钩子: 设置里开了(XP_AUTOCLEAN!=0, 默认开)就清理空壳/素材过少目录。"""
+    """采集收尾钩子: 设置里开了(XP_AUTOCLEAN!=0, 默认开)就清理空壳/素材过少目录。
+    移入回收站后同步删除选品表对应行，避免商品池残留「待下载」幽灵行。"""
     if os.environ.get("XP_AUTOCLEAN", "1") == "0":
         return
     try:
@@ -192,6 +252,9 @@ def _maybe_autoclean():
             log(f"🧹 自动清理 {len(moved)} 个商品目录(空壳或视频≤3条) -> {trash}")
             log(f"   已移走: {', '.join(moved[:12])}" +
                 (f" …等{len(moved)}个" if len(moved) > 12 else ""))
+            n = _sheet_delete_pids(moved)
+            if n:
+                log(f"   同步从选品表删除 {n} 行（对应已移入回收站的空壳/素材过少商品）")
     except Exception as e:
         log(f"  ! 自动清理失败(不影响采集结果): {e}")
 
@@ -1121,6 +1184,9 @@ def main():
             log(f"🧹 手动清理 {len(moved)} 个空壳目录 -> {trash}")
             for pid in moved:
                 log(f"   - {pid}")
+            n = _sheet_delete_pids(moved)
+            if n:
+                log(f"   同步从选品表删除 {n} 行（对应已移入回收站的空壳/素材过少商品）")
         else:
             log("🧹 没有需要清理的空壳目录 ✅")
         return 0
