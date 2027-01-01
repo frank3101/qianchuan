@@ -169,14 +169,39 @@ def count_sel(page, selector):
         return 0
 
 
+def _auto_login_if_needed(ctx, pg):
+    """百应页面若跳到登录页/抖音电商官网(掉线)，尝试手机号+短信验证码自动登录。
+    返回 True=已登录且在百应后台页面。"""
+    try:
+        import buyin_login
+        if buyin_login.is_buyin_page(pg.url):
+            return buyin_login.wait_settled(pg, timeout=6) == "ok"
+        if not buyin_login.is_buyin_gate(pg.url):
+            return False
+        log("检测到百应掉线（跳到登录页/官网），尝试手机号+验证码自动登录…")
+        ok = buyin_login.ensure_buyin_login(ctx, pg)
+        if ok:
+            log("百应自动登录成功")
+        else:
+            log("百应自动登录未成功（可在界面点「一键自动登录百应」或扫码登录）")
+        return ok
+    except Exception as e:
+        log(f"! 百应自动登录异常: {type(e).__name__} {str(e)[:120]}")
+        return False
+
+
 def find_page(ctx, key, url=None, wait_selector=None, timeout=30):
-    """复用已开标签页(优先, 保留筛选状态); 没有则新开并等待渲染"""
-    for pg in ctx.pages:
+    """复用已开标签页(优先, 保留筛选状态); 没有则新开并等待渲染。
+    百应页面若遇到登录页/官网跳转，会先尝试自动登录（手机号+短信验证码）。"""
+    want_buyin = bool("buyin.jinritemai.com" in (url or ""))
+    for pg in list(ctx.pages):
         if key in pg.url:
             try:
                 pg.bring_to_front()
             except Exception:
                 pass
+            if want_buyin or "buyin.jinritemai.com" in (pg.url or ""):
+                _auto_login_if_needed(ctx, pg)
             return pg
     if not url:
         return None
@@ -189,13 +214,30 @@ def find_page(ctx, key, url=None, wait_selector=None, timeout=30):
         pg.bring_to_front()
     except Exception:
         pass
+    if (want_buyin or "buyin.jinritemai.com" in (pg.url or "")) \
+            and _auto_login_if_needed(ctx, pg):
+        # 登录成功（模块已把页面带回选品广场）；若不是目标 url 再跳一次
+        if url and url not in (pg.url or ""):
+            try:
+                pg.goto(url, wait_until="domcontentloaded", timeout=60000)
+            except Exception:
+                pass
     if wait_selector:
         end = time.time() + timeout
         while time.time() < end:
             if count_sel(pg, wait_selector) > 0:
                 log(f"页面已就绪: {key} ({count_sel(pg, wait_selector)} 张卡片)")
                 return pg
-            if "login" in pg.url:
+            if "login" in pg.url or "douyinec.com" in (pg.url or ""):
+                if (want_buyin or "buyin.jinritemai.com" in (pg.url or "")) \
+                        and _auto_login_if_needed(ctx, pg):
+                    # 自动登录成功：回选品广场继续等卡片
+                    if url:
+                        try:
+                            pg.goto(url, wait_until="domcontentloaded", timeout=60000)
+                        except Exception:
+                            pass
+                    continue
                 log("! 页面跳到了登录页, 请扫码登录后重跑")
                 return pg
             time.sleep(1)

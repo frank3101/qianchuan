@@ -19,10 +19,16 @@ from playwright.sync_api import sync_playwright
 
 with sync_playwright() as p:
     b = p.chromium.connect_over_cdp(wcommon.CDP)
-    page = b.contexts[0].new_page()
+    ctx = b.contexts[0]
+    page = ctx.new_page()
     try:
         page.goto(wcommon.SELECT_URL, timeout=30000, wait_until="domcontentloaded")
         page.wait_for_timeout(4000)
+        # 百应掉线跳到登录页/官网时先自动登录（手机号+短信验证码），成功后回选品广场
+        if wcommon._auto_login_if_needed(ctx, page):
+            if "merch-picking" not in (page.url or ""):
+                page.goto(wcommon.SELECT_URL, timeout=30000, wait_until="domcontentloaded")
+                page.wait_for_timeout(4000)
         inp = page.locator("input[type='text'], input:not([type])").first
         for pid in pids:
             pid = str(pid)

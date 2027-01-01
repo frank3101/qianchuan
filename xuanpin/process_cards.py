@@ -458,6 +458,9 @@ def main():
         if page is None:
             log("x 没能打开选品广场页面")
             return 2
+        if "login" in (page.url or "") or "douyinec.com" in (page.url or "") or not (page.url or "").startswith("https://buyin.jinritemai.com"):
+            log("x 百应未登录（自动登录未成功）：请先在界面「一键自动登录百应」或扫码登录后重跑")
+            return 4
 
         # ---- 筛选条件: 程序自动设置 (月销/佣金/流量助推), 不依赖手工 ----
         if args.ignore_filters:

@@ -371,6 +371,16 @@
         <span class="chip off" id="site-chanxuan">蝉选 · 未登录</span>
         <span style="margin-left:auto;font-size:12px;color:var(--sub)">已完成 <b id="site-ok" style="color:#6d5cf6">0 / 3</b></span>
       </div>
+      <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:10px;padding-top:10px;border-top:1px dashed var(--line,#e5e7eb);font-size:13px">
+        <span class="chip" style="background:#f2f0ff;border-color:#d8d0ff">🔐 百应掉线自动登录</span>
+        <label style="display:inline-flex;align-items:center;gap:4px"><input type="checkbox" id="by-enabled" style="width:auto"> 自动登录</label>
+        <input id="by-phone" type="tel" maxlength="11" placeholder="百应登录手机号" style="width:132px">
+        <select id="by-device" title="收短信的 PhoneHub 手机" style="width:150px"></select>
+        <input id="by-pwd" type="password" placeholder="PhoneHub 访问密码" style="width:150px" autocomplete="new-password">
+        <button class="btn gray" style="margin:0;padding:5px 12px" onclick="saveBuyinLogin()">保存</button>
+        <button class="btn b" style="margin:0;padding:5px 12px" id="by-run-btn" onclick="runBuyinLogin()">📲 一键自动登录百应</button>
+        <span id="by-msg" style="font-size:12px;color:var(--sub)"></span>
+      </div>
     </div>
 
     <!-- 第二步：采集设置 -->
@@ -1141,6 +1151,71 @@ async function loadLoginStatus(){
   }catch(e){}
 }
 function syncParamView(){ /* 参数速览卡已移除，保留空实现兼容表单 oninput */ }
+
+/* ===== 百应掉线自动登录（手机号 + 短信验证码，短信来自 PhoneHub） ===== */
+async function loadBuyinLogin(){
+  try{
+    const r = await api('/api/xuanpin/buyin_login');
+    if($('by-enabled')) $('by-enabled').checked = !!r.enabled;
+    if($('by-phone')) $('by-phone').value = r.phone || '';
+    const sel = $('by-device'); if(sel){
+      const cur = r.device || sel.value;
+      sel.innerHTML = '';
+      (r.devices||[]).forEach(d=>{
+        const o = document.createElement('option');
+        o.value = d.label;
+        o.textContent = d.label + (d.online ? ' · 在线' : ' · 离线');
+        sel.appendChild(o);
+      });
+      if(!sel.options.length){
+        const o = document.createElement('option'); o.value = cur || ''; o.textContent = cur || '（无设备）'; sel.appendChild(o);
+      }
+      sel.value = cur;
+    }
+    const pw = $('by-pwd');
+    if(pw){ pw.value = ''; pw.placeholder = r.has_password ? 'PhoneHub 密码（已保存）' : 'PhoneHub 访问密码'; }
+    if($('by-msg')) $('by-msg').textContent = r.error ? ('⚠️ ' + r.error)
+      : ('短信服务正常 · ' + (r.devices||[]).filter(d=>d.online).length + '/' + (r.devices||[]).length + ' 台在线');
+  }catch(e){ if($('by-msg')) $('by-msg').textContent = '读取配置失败: ' + e.message; }
+}
+function _buyinLoginBody(){
+  return {enabled: $('by-enabled').checked, phone: ($('by-phone').value||'').trim(),
+          device: $('by-device').value || '', hub_password: ($('by-pwd').value||'').trim()};
+}
+async function saveBuyinLogin(silent){
+  const phone = ($('by-phone').value||'').trim();
+  if(phone && !/^1\d{10}$/.test(phone)){ toast('手机号需为 11 位数字'); return false; }
+  try{
+    await api('/api/xuanpin/buyin_login', _buyinLoginBody());
+    if(silent !== true) toast('百应自动登录配置已保存');
+    await loadBuyinLogin();
+    return true;
+  }catch(e){ toast('保存失败: ' + e.message); return false; }
+}
+async function runBuyinLogin(){
+  if(!await saveBuyinLogin(true)) return;
+  try{
+    await api('/api/xuanpin/buyin_login/run', {});
+    toast('已开始自动登录百应：填手机号 → 取短信 → 填验证码，约 10~60 秒…');
+    if($('by-msg')) $('by-msg').textContent = '自动登录中…（可在「浏览器画面」观察）';
+    let tries = 0;
+    const timer = setInterval(async ()=>{
+      tries++;
+      try{
+        const r = await api('/api/xuanpin/buyin_login/log?lines=6');
+        if(r.log) $('by-msg').textContent = ((r.log.split('\n').filter(x=>x.trim()).slice(-2).join(' ｜ ')) || '').slice(0,220);
+        if(!r.running){
+          clearInterval(timer);
+          const ok = r.rc === 0;
+          if($('by-msg')) $('by-msg').textContent = ok ? '✅ 百应自动登录成功' : '❌ 自动登录未成功（查看日志或「浏览器画面」）';
+          toast(ok ? '百应自动登录成功' : '百应自动登录未成功，请查看日志');
+          loadLoginStatus();
+        }
+      }catch(e){}
+      if(tries > 80) clearInterval(timer);
+    }, 3000);
+  }catch(e){ toast('启动失败: ' + e.message); }
+}
 
 /* ============ 页面切换 ============ */
 /* ============ 侧栏切换（手机窄屏用） ============ */
@@ -2873,7 +2948,7 @@ buildTabs();
 setInterval(pollTasks, 3000); setInterval(pollLogs, 2500);
 setInterval(loadLoginStatus, 15000);   // 扫码登录后站点状态自动刷新
 pollTasks(); pollLogs(); loadProducts(); loadCx(); loadAccChecks();
-loadLoginStatus(); syncParamView();
+loadLoginStatus(); loadBuyinLogin(); syncParamView();
 </script>
 </body>
 </html>

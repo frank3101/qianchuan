@@ -57,6 +57,8 @@ def ensure_page(ctx, page=None):
         pg = ctx.new_page()
         pg.goto(wcommon.SELECT_URL, wait_until="domcontentloaded", timeout=60000)
         pg.wait_for_timeout(3000)
+    if "login" in (pg.url or "") or "douyinec.com" in (pg.url or "") or "buyin.jinritemai.com" not in (pg.url or ""):
+        wcommon.log("! 百应未登录（自动登录未成功），选品车接口可能返回未登录，请先自动/扫码登录")
     return pg
 
 

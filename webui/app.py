@@ -219,6 +219,20 @@ def xp_login_status():
     sites = {"buyin": hit("buyin.jinritemai.com", "open.jinritemai.com"),
              "compass": hit("compass.jinritemai.com"),
              "chanxuan": hit("chanxuan.com")}
+    # cookie 在 ≠ 登录有效（百应/罗盘 cookie 过期后会跳登录页）。
+    # 若 CDP(9222) 里某站点只开着登录页，则判定为未登录。
+    try:
+        import urllib.request as _ur
+        _tabs = json.loads(_ur.urlopen("http://127.0.0.1:9222/json", timeout=1.5).read())
+        _urls = [str(t.get("url") or "") for t in _tabs if t.get("type") == "page"]
+        _ss = [u for u in _urls if "buyin.jinritemai.com" in u or "douyinec.com" in u]
+        if _ss and all(("/login" in u or "account/login" in u or "douyinec.com" in u) for u in _ss):
+            sites["buyin"] = False
+        _ss = [u for u in _urls if "compass.jinritemai.com" in u]
+        if _ss and all(("/login" in u or "account/login" in u) for u in _ss):
+            sites["compass"] = False
+    except Exception:
+        pass
     ok = sum(1 for v in sites.values() if v)
     return {"ok": True, "sites": sites, "done": ok, "total": 3}
 
@@ -908,6 +922,90 @@ def browse(path: str = "/"):
         return JSONResponse({"ok": False, "error": str(e), "path": p, "dirs": []})
     return JSONResponse({"ok": True, "path": p,
                          "dirs": sorted(dirs), "files": sorted(files)[:20]})
+
+
+# ---- 百应掉线自动登录（手机号 + 短信验证码；短信来自 PhoneHub）----
+class BuyinLoginReq(BaseModel):
+    enabled: bool = True
+    phone: str = ""
+    device: str = ""
+    hub_url: str = ""
+    hub_password: str = ""
+
+
+def _buyin_login_mod():
+    if XP_DIR not in sys.path:
+        sys.path.insert(0, XP_DIR)
+    env = os.environ
+    env.setdefault("XP_PROFILE", os.path.join(DATA, "xuanpin", "chrome-profile"))
+    env.setdefault("XP_DATA_DIR", os.path.join(DATA, "xuanpin"))
+    import buyin_login
+    return buyin_login
+
+
+@app.get("/api/xuanpin/buyin_login")
+def buyin_login_get():
+    mod = _buyin_login_mod()
+    cfg = mod.load_cfg()
+    out = {"ok": True, "enabled": bool(cfg.get("enabled", True)),
+           "phone": cfg.get("phone") or "", "device": cfg.get("device") or "",
+           "hub_url": cfg.get("hub_url") or mod.DEFAULT_HUB,
+           "has_password": bool(cfg.get("hub_password")),
+           "devices": [], "error": ""}
+    try:
+        devs = mod.list_devices(cfg, timeout=6)
+        out["devices"] = [{"label": d["label"], "online": d["online"]} for d in devs]
+    except Exception as e:
+        out["error"] = f"连接 PhoneHub 失败: {type(e).__name__} {str(e)[:100]}"
+    return out
+
+
+@app.post("/api/xuanpin/buyin_login")
+def buyin_login_save(r: BuyinLoginReq):
+    mod = _buyin_login_mod()
+    cfg = mod.load_cfg()
+    phone = re.sub(r"\D", "", r.phone or "")
+    if phone and (len(phone) != 11 or not phone.startswith("1")):
+        raise HTTPException(400, "手机号需为 11 位数字")
+    cfg["enabled"] = bool(r.enabled)
+    cfg["phone"] = phone
+    if (r.device or "").strip():
+        cfg["device"] = r.device.strip()
+    if (r.hub_url or "").strip():
+        cfg["hub_url"] = r.hub_url.strip().rstrip("/")
+    if (r.hub_password or "").strip():
+        cfg["hub_password"] = r.hub_password.strip()
+    path = mod.save_cfg(cfg)
+    return {"ok": True, "path": path}
+
+
+@app.post("/api/xuanpin/buyin_login/run")
+def buyin_login_run():
+    mod = _buyin_login_mod()
+    cfg = mod.load_cfg()
+    if not cfg.get("phone"):
+        raise HTTPException(400, "请先填写百应登录手机号并保存")
+    if not cfg.get("device"):
+        raise HTTPException(400, "请先选择收短信的手机（PhoneHub 编号）并保存")
+    if not cfg.get("hub_password"):
+        raise HTTPException(400, "请先填写 PhoneHub 访问密码并保存")
+    env = dict(os.environ)
+    env["XP_PROFILE"] = os.path.join(DATA, "xuanpin", "chrome-profile")
+    env["XP_DATA_DIR"] = os.path.join(DATA, "xuanpin")
+    env.setdefault("DISPLAY", ":99")
+    cmd = [sys.executable, os.path.join(XP_DIR, "buyin_login.py"), "--force"]
+    return _spawn("buyin_login", cmd, XP_DIR, env_extra=env)
+
+
+@app.get("/api/xuanpin/buyin_login/log")
+def buyin_login_log(lines: int = 60):
+    t = TASKS.get("buyin_login")
+    p = (t or {}).get("log") or ""
+    if not p or not os.path.exists(p):
+        return {"ok": True, "running": False, "log": "", "rc": None}
+    running = bool(t and t["proc"].poll() is None)
+    return {"ok": True, "running": running, "rc": None if running else t["proc"].poll(),
+            "log": _tail(p, lines)}
 
 
 # ---- xuanpin ----
