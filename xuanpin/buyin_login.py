@@ -357,8 +357,90 @@ def _tx_of(transform):
     return 0.0
 
 
+def _x_test_drag(page, fr, btn, dx, log=log):
+    """用 XTEST 注入真实 X11 鼠标事件拖动滑块（与真人鼠标在浏览器看来一致）。
+    实测 CDP(page.mouse.*) 合成的拖动会被抖音风控判「操作过快[5014][502]」，XTEST 能通过。
+    返回 True/False；环境不支持 XTEST 时返回 None（调用方退回 CDP 拖动）。"""
+    try:
+        from Xlib import X, display as _xd
+        from Xlib.ext import xtest
+    except Exception:
+        return None
+    try:
+        os.environ.setdefault("DISPLAY", ":99")
+        d = _xd.Display()
+        root = d.screen().root
+    except Exception as e:
+        log("XTEST 连接 X 显示失败（退回普通拖动）: " + str(e)[:60])
+        return None
+
+    def xmove(x, y):
+        xtest.fake_input(d, X.MotionNotify, detail=0, root=root,
+                         x=int(round(x)), y=int(round(y)))
+        d.sync()
+
+    def xbtn(press):
+        xtest.fake_input(d, X.ButtonPress if press else X.ButtonRelease, 1, root=root)
+        d.sync()
+
+    try:
+        fbb = fr.frame_element().bounding_box()
+        win = page.evaluate("() => ({sx: window.screenX, sy: window.screenY,"
+                            " ow: outerWidth, oh: outerHeight, iw: innerWidth, ih: innerHeight})")
+    except Exception as e:
+        log("XTEST 取坐标失败: " + str(e)[:80])
+        return None
+    if not fbb:
+        return None
+    # 页面坐标 → 窗口客户区 → 屏幕坐标（Xvfb 根窗口）
+    tx = win["sx"] + (win["ow"] - win["iw"]) / 2.0 + fbb["x"] + btn["x"] + btn["w"] / 2.0
+    ty = win["sy"] + (win["oh"] - win["ih"]) + fbb["y"] + btn["y"] + btn["h"] / 2.0
+    t0 = time.time()
+    try:
+        # 先把指针分两段挪到滑块按钮上
+        xmove(tx - random.randint(24, 40), ty - random.randint(4, 10))
+        time.sleep(random.uniform(0.06, 0.12))
+        xmove(tx, ty)
+        time.sleep(random.uniform(0.12, 0.26))
+        xbtn(True)
+        time.sleep(random.uniform(0.06, 0.14))
+        # 真人拖 100~200px 约 0.8~1.4s
+        total = random.uniform(0.85, 1.40)
+        steps = random.randint(28, 42)
+        for i in range(1, steps + 1):
+            u = i / float(steps)
+            # 起步略缓、中段平稳、末段减速到 100%
+            if u < 0.15:
+                p = 0.06 * (u / 0.15) ** 1.5
+            elif u < 0.86:
+                p = 0.06 + 0.92 * ((u - 0.15) / 0.71) ** 0.95
+            else:
+                p = 0.98 + 0.02 * (1.0 - math.cos((u - 0.86) / 0.14 * math.pi / 2))
+            xmove(tx + dx * min(p, 1.0), ty + random.uniform(-1.1, 1.1))
+            time.sleep(max(0.006, total / steps * random.uniform(0.70, 1.35)))
+        time.sleep(random.uniform(0.04, 0.10))
+        xbtn(False)
+        log(f"滑块拖动完成(XTEST): dx={dx:.1f}px 用时{time.time() - t0:.1f}s")
+        return True
+    except Exception as e:
+        log("XTEST 拖动异常: " + str(e)[:100])
+        try:
+            xbtn(False)
+        except Exception:
+            pass
+        return False
+
+
 def _slider_drag(page, fr, btn, dx, log=log):
-    """在页面上模拟人手拖动滑块按钮，水平移动 dx 像素（拟人：总时长 3~4.6s、细微抖动、短暂停顿）"""
+    """拖动滑块：优先 XTEST 真实 X11 输入（能过风控），不可用时退回 CDP 合成鼠标事件"""
+    r = _x_test_drag(page, fr, btn, dx, log=log)
+    if r is not None:
+        return r
+    return _cdp_slider_drag(page, fr, btn, dx, log=log)
+
+
+def _cdp_slider_drag(page, fr, btn, dx, log=log):
+    """在页面上模拟人手拖动滑块按钮，水平移动 dx 像素（CDP 合成事件；可能被风控判机器）"""
     try:
         fbb = fr.frame_element().bounding_box()
     except Exception:

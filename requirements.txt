@@ -12,3 +12,4 @@ pydantic
 zhconv
 pycryptodome
 pillow
+python-xlib
