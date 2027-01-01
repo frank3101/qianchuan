@@ -66,6 +66,12 @@ CREATE TABLE IF NOT EXISTS qc_deleted(
   note TEXT DEFAULT '',
   PRIMARY KEY(seq,pid)
 );
+CREATE TABLE IF NOT EXISTS alloc_reserve(
+  pid TEXT,
+  seq INTEGER,
+  ts REAL,
+  PRIMARY KEY(pid, seq)
+);
 """
 
 # 已存在的旧库需要补列
@@ -342,53 +348,91 @@ class Ledger:
         return out
 
     def alloc_products(self, count, valid=None, avoid=None,
-                       pub_map=None, max_pubs=3):
+                       pub_map=None, max_pubs=3, reserve_seq=None,
+                       reserve_ttl=6 * 3600):
         """按「发布过的账号数」从少到多分配商品，其次全局使用次数。
         valid: 可用的 pid 白名单（素材目录已消失的不再占用名额）
         avoid: 该账号已发过的 pid，优先跳过（商品池不够发时才回补旧的）
         pub_map: {pid: [seq,...]} 各商品被哪些账号发过（published_map）。
                  发布账号数已达 max_pubs 的商品排到最后——池子不够发
                  才轮到它们，保证每条作品最多被 max_pubs 个号发、
-                 没发过/发得少的作品优先。"""
-        with self.conn() as c:
-            where, params = "", []
-            if valid is not None:
-                if not valid:
-                    return []
-                where = ("WHERE pid IN ("
-                         + ",".join("?" for _ in valid) + ") ")
-                params = list(valid)
-            rows = [dict(r) for r in c.execute(
-                f"SELECT pid, fx_video, video_count, fx_used_count FROM products "
-                f"{where}", params)]
-            pub_map = pub_map or {}
+                 没发过/发得少的作品优先。
+        reserve_seq: 多账号并行发布时传本账号 seq：分配结果写入
+                 alloc_reserve 预约表（跨进程互斥）；其他并发账号分配时
+                 把「别人已预约、还没发布完」的商品也算作已占用一个账号名额，
+                 避免两个号同时选中同一批商品；账号跑完 clear_reserve(seq)。
+        """
+        if valid is not None and not valid:
+            return []
+        from flock_util import file_lock
+        # 跨进程互斥：读 pub_map/预约 → 选品 → 写预约 必须原子
+        with file_lock(self.path + ".alloc.lock", timeout=120):
+            with self.conn() as c:
+                where, params = "", []
+                if valid is not None:
+                    where = ("WHERE pid IN ("
+                             + ",".join("?" for _ in valid) + ") ")
+                    params = list(valid)
+                rows = [dict(r) for r in c.execute(
+                    f"SELECT pid, fx_video, video_count, fx_used_count "
+                    f"FROM products {where}", params)]
+                pub_map = pub_map or {}
+                res_map = {}
+                now = time.time()
+                if reserve_seq is not None:
+                    c.execute("DELETE FROM alloc_reserve WHERE ts < ?",
+                              (now - reserve_ttl,))
+                    for r in c.execute(
+                            "SELECT pid, seq FROM alloc_reserve WHERE ts >= ?",
+                            (now - reserve_ttl,)):
+                        res_map.setdefault(r["pid"], set()).add(r["seq"])
 
-            def npubs(r):
-                return len(pub_map.get(r["pid"], []))
+                def npubs(r):
+                    s = set(pub_map.get(r["pid"], [])) | res_map.get(
+                        r["pid"], set())
+                    return len(s)
 
-            # 统一排序：发布账号数少的优先 → 全局使用次数少的优先 → 编号
-            rows.sort(key=lambda r: (npubs(r), r["fx_used_count"], r["pid"]))
-            avoid = avoid or set()
-            # 第一轮：这个号没发过、且发布账号数未满的
-            chosen = [r for r in rows
-                      if r["pid"] not in avoid and npubs(r) < max_pubs][:count]
-            # 第二轮：这个号没发过、但发布账号数已满的（放宽上限，仍按少的优先）
-            if len(chosen) < count:
-                taken = {r["pid"] for r in chosen}
-                chosen += [r for r in rows if r["pid"] not in avoid
-                           and r["pid"] not in taken][:count - len(chosen)]
-            # 第三轮：这个号发过的（复用），发布账号数/使用次数少的优先
-            if len(chosen) < count:
-                taken = {r["pid"] for r in chosen}
-                chosen += [r for r in rows if r["pid"] in avoid
-                           and r["pid"] not in taken][:count - len(chosen)]
-            out = []
-            for r in chosen:
-                c.execute("UPDATE products SET fx_used_count=fx_used_count+1, "
-                          "last_used=? WHERE pid=?",
-                          (time.strftime("%Y-%m-%d %H:%M:%S"), r["pid"]))
-                out.append(r)
-        return out
+                # 统一排序：发布账号数少的优先 → 全局使用次数少的优先 → 编号
+                rows.sort(key=lambda r: (npubs(r), r["fx_used_count"], r["pid"]))
+                avoid = avoid or set()
+                # 第一轮：这个号没发过、且发布账号数未满的
+                chosen = [r for r in rows
+                          if r["pid"] not in avoid and npubs(r) < max_pubs][:count]
+                # 第二轮：这个号没发过、但发布账号数已满的（放宽上限，仍按少的优先）
+                if len(chosen) < count:
+                    taken = {r["pid"] for r in chosen}
+                    chosen += [r for r in rows if r["pid"] not in avoid
+                               and r["pid"] not in taken][:count - len(chosen)]
+                # 第三轮：这个号发过的（复用），发布账号数/使用次数少的优先
+                if len(chosen) < count:
+                    taken = {r["pid"] for r in chosen}
+                    chosen += [r for r in rows if r["pid"] in avoid
+                               and r["pid"] not in taken][:count - len(chosen)]
+                out = []
+                for r in chosen:
+                    c.execute("UPDATE products SET fx_used_count=fx_used_count+1, "
+                              "last_used=? WHERE pid=?",
+                              (time.strftime("%Y-%m-%d %H:%M:%S"), r["pid"]))
+                    out.append(r)
+                if reserve_seq is not None and out:
+                    c.execute("DELETE FROM alloc_reserve WHERE seq=?",
+                              (reserve_seq,))
+                    for r in out:
+                        c.execute("INSERT OR REPLACE INTO alloc_reserve"
+                                  "(pid, seq, ts) VALUES(?,?,?)",
+                                  (r["pid"], reserve_seq, now))
+            return out
+
+    def clear_reserve(self, seq, pid=None):
+        """账号发布流程结束后清除该账号的商品分配预约（并行发布用）"""
+        from flock_util import file_lock
+        with file_lock(self.path + ".alloc.lock", timeout=120):
+            with self.conn() as c:
+                if pid:
+                    c.execute("DELETE FROM alloc_reserve WHERE seq=? AND pid=?",
+                              (seq, pid))
+                else:
+                    c.execute("DELETE FROM alloc_reserve WHERE seq=?", (seq,))
 
     def usage(self):
         with self.conn() as c:

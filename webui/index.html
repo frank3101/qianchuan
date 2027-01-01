@@ -648,6 +648,16 @@
           </div>
           <input type="hidden" id="dm-account" value="all">
         </div>
+        <span class="pill" title="同时跑几个账号（每个账号一个独立子进程/浏览器，不会串号）；账号内部仍按原顺序串行：发布作品 → 等240秒 → 千川建计划 → 设私密">并发账号 <select id="dm-workers" style="width:auto">
+          <option value="1">1（串行）</option>
+          <option value="2">2</option>
+          <option value="3" selected>3（默认）</option>
+          <option value="4">4</option>
+          <option value="5">5</option>
+          <option value="6">6</option>
+          <option value="8">8</option>
+          <option value="10">10</option>
+        </select></span>
       </div>
     </div>
 
@@ -893,7 +903,7 @@
         </select></span>
       </div>
       <div class="pillrow" style="margin-top:8px">
-        <span class="pill" style="flex:1">API Key 池（可多行/逗号分隔，轮询使用；留空=沿用已存，输入框不回显）<textarea id="imgai-keys" rows="2" placeholder="每行一个 Key（429 自动冷却换下一个）" style="width:100%;min-width:280px"></textarea></span>
+        <span class="pill" style="flex:1">API Key 池（可多行/逗号分隔，轮询使用；已存的 Key 会全部显示在下面，有几个显示几个，可直接改）<textarea id="imgai-keys" rows="2" placeholder="每行一个 Key（429 自动冷却换下一个）" style="width:100%;min-width:280px"></textarea></span>
       </div>
       <div class="pillrow" style="margin-top:8px">
         <span class="pill" style="flex:1">固定提示词（留空=每次自动生成多样化提示词）<textarea id="imgai-prompt" rows="2" placeholder="留空即可：每次生成时自动写 N 条互不相同的场景提示词（场景/视角/光线/色调/道具都不一样）；填了就所有图共用这一条" style="width:100%;min-width:280px"></textarea></span>
@@ -1640,22 +1650,29 @@ function accValue(hidId){
   if(!v){ toast('请至少勾选一个账号（或点「全选」）'); return ''; }
   return v;
 }
+function dmWorkers(){
+  const el = $('dm-workers');
+  const w = el ? +el.value : 3;
+  return (w && w >= 1) ? w : 3;
+}
 async function dmRun(cmd){
   const acc = accValue('dm-account'); if(!acc) return;
+  const wk = dmWorkers();
   try{
     await api('/api/dymatrix/run', {
       cmd: cmd, account: acc,
-      pid: '', real: true});
-    toast(cmd==='publish'?'发布任务已启动':'演练已启动');
+      pid: '', real: true, workers: wk});
+    toast((cmd==='publish'?'发布任务已启动':'演练已启动') + `（并发 ${wk} 个账号）`);
     switchTab('dymatrix_'+cmd);
   }catch(e){ toast('启动失败: '+e.message); }
 }
 async function dmCmd(cmd){
   const acc = accValue('dm-account'); if(!acc) return;
+  const wk = dmWorkers();
   try{
     await api('/api/dymatrix/run', {
       cmd: cmd, account: acc,
-      pid: '', real: true});
+      pid: '', real: true, workers: wk});
     toast('已启动: '+cmd); switchTab('dymatrix_'+cmd);
   }catch(e){ toast('启动失败: '+e.message); }
 }
@@ -1663,14 +1680,15 @@ async function dmRunForced(){
   const acc = accValue('dm-account'); if(!acc) return;
   const pid = $('dm-forced-pid').value.trim();
   if(!pid) return toast('请先填商品ID（可在「采集与剪辑」商品池表格点「全员发布」自动填入）');
+  const wk = dmWorkers();
   try{
     const settings = await api('/api/settings');
     const pauseText = settings.flow_auto_pause
       ? '发布后暂停千川计划' : '发布后不暂停千川计划';
-    if(!confirm(`确定让账号[${acc}] 发布商品 ${pid}？\n已发布过该商品的账号自动跳过；${pauseText}。\n多个号按序执行，受每日发布上限限制。`)) return;
+    if(!confirm(`确定让账号[${acc}] 发布商品 ${pid}？\n已发布过该商品的账号自动跳过；${pauseText}。\n同时最多 ${wk} 个账号并行（账号内串行），受每日发布上限限制。`)) return;
     await api('/api/dymatrix/run', {cmd:'publish',
       account: acc,
-      pid: pid, real: true});
+      pid: pid, real: true, workers: wk});
     toast(`已启动：全员发布商品 ${pid}（已发账号跳过）`);
     switchTab('dymatrix_publish');
   }catch(e){ toast('启动失败: '+e.message); }
@@ -2439,9 +2457,10 @@ async function loadImageAi(){
     $('imgai-concurrency').value = (r.concurrency !== undefined ? r.concurrency : 2);
     $('imgai-timeout').value = (r.timeout !== undefined ? r.timeout : 180);
     $('imgai-enabled').checked = !!r.enabled;
-    $('imgai-keys').value = '';
-    $('imgai-hint').textContent = r.has_keys
-      ? `已存 ${r.keys_count} 个 Key（${(r.keys_hint||[]).join(' / ')}）`
+    const keys = (r.keys && r.keys.length) ? r.keys : [];
+    $('imgai-keys').value = keys.join('\n');
+    $('imgai-hint').textContent = keys.length
+      ? `已存 ${keys.length} 个 Key（已显示在输入框，可直接修改后保存）`
       : '⚠️ 还没填 API Key，图文发布前请先填好保存';
   }catch(e){}
 }

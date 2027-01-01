@@ -180,6 +180,7 @@ class DymatrixReq(BaseModel):
     count: int = 0
     real: bool = True
     force: bool = False        # gen-copy 用：已有文案也重新生成
+    workers: int = 0           # 多账号并行数（0=默认3；1=串行；最多10）
 
 
 class LoginReq(BaseModel):
@@ -1075,7 +1076,9 @@ def _image_ai_out(ia):
     out = {k: ia.get(k, v) for k, v in _IMAGE_AI_DEFAULT.items()
            if k != "api_keys"}
     out["person_mode"] = _norm_person_mode(ia.get("person_mode"))
+    # 用户要求：已存的 Key 明文回显（有几个显示几个），前端直接填进输入框
     out.update({"has_keys": bool(keys), "keys_count": len(keys),
+                "keys": keys,
                 "keys_hint": hints, "settings_file": DYM_SETTINGS})
     return out
 
@@ -1247,6 +1250,13 @@ def dymatrix_run(r: DymatrixReq):
             cmd += ["--count", str(r.count)]
         if r.force:
             cmd.append("--force")
+    if r.cmd in ("publish", "qc", "qc-fix", "hide", "pause", "fans"):
+        # 多账号并行：每个账号一个独立子进程（同「爆款商品发布」），
+        # 默认并发 3；传 1 强制串行（最多 10）
+        w = int(r.workers) if r.workers and r.workers > 0 else 3
+        w = max(1, min(10, w))
+        if w > 1:
+            cmd += ["--workers", str(w)]
     return _spawn(f"dymatrix_{r.cmd}", cmd, DM_DIR)
 
 

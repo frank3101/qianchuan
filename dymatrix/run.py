@@ -111,7 +111,8 @@ def alloc_products(ledger, count, seq=None, extra_avoid=None):
     pub_map = ledger.published_map()
     rows = ledger.alloc_products(count, valid=[p["pid"] for p in prods],
                                  avoid=avoid, pub_map=pub_map,
-                                 max_pubs=MAX_PUBS_PER_PRODUCT)
+                                 max_pubs=MAX_PUBS_PER_PRODUCT,
+                                 reserve_seq=seq)
     reused = sum(1 for r in rows if r["pid"] in avoid)
     if seq and reused:
         print(f"    [提示] 商品池不够，其中 {reused} 个是账号{seq}以前发过的"
@@ -1190,6 +1191,10 @@ def run_step(step_name, seqs, cfg, pid=None, day=None, post_type=None,
                 _summarize_run(ledger, seq, since, acc, cfg)
             except Exception as e:
                 print(f"    [warn] 汇总输出失败: {e}")
+            try:
+                ledger.clear_reserve(seq)   # 本账号跑完，释放商品分配预约
+            except Exception:
+                pass
             if len(seqs) > 1:
                 human_pause(cfg, "account")
 
@@ -1554,6 +1559,97 @@ def run_night_health(seqs, cfg):
     print(f"[夜间发布] 完成 {ok_n}/{len(health)} 个夜间补发账号")
 
 
+# ---- 多账号并行（千川添素材页的「一键发布 / 补建千川 / 隐藏」等）----
+# 与「爆款商品发布」(hot_publish.py) 同思路：每个账号一个独立子进程（各自
+# 浏览器 profile），父进程线程池调度、统一转发日志；账号内部仍按原顺序
+# 串行（发布作品 → 等 240 秒 → 千川建计划 → 设私密），不改变单账号流程。
+_PARALLEL_CMDS = ("publish", "qc", "qc-fix", "hide", "pause", "fans")
+
+
+def _parallel_child_argv(argv):
+    """从命令行参数里去掉 --all / --account / --workers / --log
+    （并行子进程用：每个账号单独传 --account N，日志由父进程统一转发）"""
+    out, i = [], 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--all":
+            i += 1
+            continue
+        if a in ("--account", "--workers", "--log"):
+            i += 2
+            continue
+        if a.startswith(("--account=", "--workers=", "--log=")):
+            i += 1
+            continue
+        out.append(a)
+        i += 1
+    return out
+
+
+def _run_parallel_accounts(args, seqs, workers):
+    """多账号并行：每个账号起一个独立子进程（账号间并行，账号内串行）。
+    商品分配走 ledger.alloc_products 的跨进程预约，避免并发号选中同一批商品。"""
+    import subprocess
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    workers = max(1, min(10, int(workers or 1)))
+    base = _parallel_child_argv(list(sys.argv[1:]))
+    script = os.path.abspath(__file__)
+    env = dict(os.environ)
+    env["PYTHONUNBUFFERED"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+    procs = {}
+    plock = threading.Lock()
+    print(f"[并发] 多账号并行：同时最多 {workers} 个账号，共 {len(seqs)} 个账号"
+          f" {seqs}，命令={args.cmd}")
+
+    def run_one(seq):
+        cmd = [sys.executable, "-u", script] + base + ["--account", str(seq)]
+        print(f"[并发] 启动 账号{seq}")
+        t0 = time.time()
+        p = subprocess.Popen(cmd, stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, text=True,
+                             encoding="utf-8", errors="replace",
+                             bufsize=1, env=env)
+        with plock:
+            procs[seq] = p
+        try:
+            for line in p.stdout:
+                print(f"[账号{seq}] {line.rstrip()}")
+        finally:
+            try:
+                p.stdout.close()
+            except Exception:
+                pass
+        rc = p.wait()
+        print(f"[并发] 账号{seq} 结束 rc={rc}（{time.time() - t0:.0f} 秒）")
+        return seq, rc
+
+    ex = ThreadPoolExecutor(max_workers=workers)
+    try:
+        futs = [ex.submit(run_one, s) for s in seqs]
+        results = [f.result() for f in futs]
+    except BaseException:
+        # 被停止（SIGTERM）/异常：让所有子进程各自收尾关浏览器后退出
+        for seq, p in list(procs.items()):
+            try:
+                if p.poll() is None:
+                    p.terminate()
+            except Exception:
+                pass
+        try:
+            ex.shutdown(wait=False, cancel_futures=True)
+        except TypeError:
+            ex.shutdown(wait=False)
+        raise
+    ex.shutdown(wait=True)
+    fails = [(s, rc) for s, rc in results if rc != 0]
+    print(f"[并发] 全部结束：成功 {len(results) - len(fails)} / 失败 {len(fails)}"
+          + (f" 失败账号: {fails}" if fails else ""))
+    return 1 if fails else 0
+
+
 def main():
     # 后台运行/被界面捕获时输出也能实时刷出来
     try:
@@ -1604,6 +1700,10 @@ def main():
     ap.add_argument("--no-fill", action="store_true",
                     help="publish 用：指定商品失败时不自动补分选品池其它商品"
                          "（爆款商品发布专用）")
+    ap.add_argument("--workers", type=int, default=1,
+                    help="多账号并行：同时最多跑几个账号（默认 1=串行；"
+                         "适用 publish/qc/qc-fix/hide/pause/fans，"
+                         "每账号一个独立子进程，账号内仍串行）")
     args = ap.parse_args()
 
     if args.log:
@@ -1742,6 +1842,12 @@ def main():
         # 健康分不足账号每晚 22:00 无购物车自动发 1 条（始终真实发布）
         run_night_health(seqs, CFG)
         return
+
+    # 多账号并行：每个账号一个独立子进程（同「爆款商品发布」思路），
+    # 账号内部仍串行（发布→等240秒→千川建计划→设私密）
+    if (int(args.workers or 1) > 1 and len(seqs) > 1
+            and args.cmd in _PARALLEL_CMDS):
+        sys.exit(_run_parallel_accounts(args, seqs, args.workers))
 
     if args.cmd == "rehearse":
         # 演练 = 永远不点发布按钮。不管命令行带没带 --real/--dry，
