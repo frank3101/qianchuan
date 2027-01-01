@@ -164,6 +164,99 @@ def read_sms(cfg, serial, timeout=30):
     return r.get("sms") or []
 
 
+def _hub_shell(cfg, serial, cmd, timeout=30):
+    """通过 PhoneHub /api/shell 在手机上执行 adb shell 命令，返回输出文本"""
+    url = str(cfg.get("hub_url") or DEFAULT_HUB).rstrip("/") + "/api/shell"
+    sep = "&" if "?" in url else "?"
+    url += sep + "token=" + urllib.parse.quote(str(cfg.get("hub_password") or ""))
+    body = json.dumps({"serials": [serial], "command": cmd}).encode("utf-8")
+    req = urllib.request.Request(url, data=body,
+                                 headers={"Content-Type": "application/json"})
+    ctx = ssl._create_unverified_context()
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}),
+        urllib.request.HTTPSHandler(context=ctx))
+    with opener.open(req, timeout=timeout) as r:
+        d = json.loads(r.read().decode("utf-8", "replace"))
+    res = d.get("results") or {}
+    if isinstance(res, dict):
+        return str(res.get(serial) or "")
+    return ""
+
+
+_NOTIF_CMD = ('dumpsys notification --noredact 2>/dev/null | grep -E '
+              '"NotificationRecord\\(|pkg=com\\.android\\.mms|when=|tickerText=|android\\.text=String"')
+
+
+def read_sms_notif(cfg, serial, timeout=30):
+    """读手机通知栏里的短信通知（返回结构与 read_sms 相同：id/date/address/body）。
+    OPPO/ColorOS 的「验证码安全保护」会把抖音等验证码短信从短信库隔离（content://sms 读不到），
+    只在通知栏出现，必须从 dumpsys notification 里取。"""
+    out = _hub_shell(cfg, serial, _NOTIF_CMD, timeout=timeout)
+    rows = []
+    cur = None
+
+    def flush():
+        if not cur or not cur.get("mms"):
+            return
+        txt = cur.get("ticker") or ""
+        if not txt:
+            txt = ((cur.get("title") or "") + " " + (cur.get("text") or "")).strip()
+        txt = txt.replace("\\n", " ").strip()
+        if not any(k in txt for k in ("验证码", "校验码", "动态码")):
+            return
+        when = int(cur.get("when") or 0)
+        rows.append({"id": "notif:%d:%s" % (when, txt[:24]),
+                     "date": when, "address": "通知栏", "body": txt})
+
+    for line in out.splitlines():
+        s = line.strip()
+        if s.startswith("NotificationRecord("):
+            flush()
+            cur = {"mms": "pkg=com.android.mms" in s}
+            continue
+        if cur is None or not cur.get("mms"):
+            continue
+        if s.startswith("when="):
+            try:
+                cur["when"] = int(s.split("=", 1)[1].strip())
+            except Exception:
+                pass
+        elif s.startswith("tickerText="):
+            cur["ticker"] = s.split("=", 1)[1].strip()
+        elif s.startswith("android.text=String ("):
+            v = s[len("android.text=String ("):]
+            if v.endswith(")"):
+                v = v[:-1]
+            cur["text"] = v.strip()
+        elif s.startswith("android.title=String ("):
+            v = s[len("android.title=String ("):]
+            if v.endswith(")"):
+                v = v[:-1]
+            cur["title"] = v.strip()
+    flush()
+    rows.sort(key=lambda r: int(r.get("date") or 0), reverse=True)
+    return rows
+
+
+def read_sms_all(cfg, serial, timeout=30):
+    """短信库 + 通知栏 合并（去重，按时间倒序）。ColorOS 验证码保护会用得上通知栏。"""
+    out, seen = [], set()
+    for fn in (read_sms, read_sms_notif):
+        try:
+            got = fn(cfg, serial)
+        except Exception:
+            continue
+        for x in got or []:
+            k = str(x.get("id") or "")
+            if k in seen:
+                continue
+            seen.add(k)
+            out.append(x)
+    out.sort(key=lambda r: int(r.get("date") or 0), reverse=True)
+    return out
+
+
 def pick_device(devices, want):
     want = str(want or "").strip()
     if not want:
@@ -834,7 +927,7 @@ def _login_in_page(ctx, page, cfg, log=log):
     # 记录发送前短信
     since_ms = int(time.time() * 1000)
     try:
-        before = read_sms(cfg, dev["serial"])
+        before = read_sms_all(cfg, dev["serial"])
     except Exception as e:
         log(f"读取短信失败: {type(e).__name__} {str(e)[:120]}")
         return False
@@ -866,7 +959,7 @@ def _login_in_page(ctx, page, cfg, log=log):
                 log(f"平台提示: {kw}")
                 return False
         try:
-            rows = read_sms(cfg, dev["serial"])
+            rows = read_sms_all(cfg, dev["serial"])
             code, row = extract_code(rows, since_ms, seen)
             if code:
                 break
